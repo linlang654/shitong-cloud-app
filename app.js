@@ -3246,8 +3246,10 @@ async function loadExceptions() {
   const closedTickets = currentExceptionTickets
     .filter((ticket) => !EXCEPTION_OPEN_STATUSES.includes(ticket.status))
     .sort((left, right) => new Date(right.resolved_at || right.updated_at || 0) - new Date(left.resolved_at || left.updated_at || 0));
-  const pendingCustomerCount = openTickets.filter((ticket) => ticket.status === "待客户").length;
-  const processingCount = openTickets.filter((ticket) => ticket.status === "处理中").length;
+  const customerTickets = openTickets.filter((ticket) => ticket.target_team !== "factory");
+  const factoryTickets = openTickets.filter((ticket) => ticket.target_team === "factory");
+  const customerHistory = closedTickets.filter((ticket) => ticket.target_team !== "factory");
+  const factoryHistory = closedTickets.filter((ticket) => ticket.target_team === "factory");
   const totalPending = openTickets.length + currentExceptionRows.length;
   updateExceptionBadge(totalPending);
   const searchValue = $("exceptionSearch")?.value || "";
@@ -3256,13 +3258,12 @@ async function loadExceptions() {
   const decisionFilter = $("exceptionDecisionFilter")?.value || "";
   const dateFilter = readExceptionDateFilter("exception");
   const targetFilter = $("exceptionTargetFilter")?.value || "";
+  const factoryQueue = $("exceptionFactoryQueue")?.getAttribute?.("aria-pressed") === "true";
   $("adminExceptions").innerHTML = `
     <section class="panel exception-center">
       <div class="exception-heading">
         <div>
-          <p class="eyebrow">统一处理入口</p>
           <h2>异常工单中心</h2>
-          <p class="hint">工厂上报、客服沟通、处理结论和原地址修正都集中在这里；微信只作为通知渠道。</p>
         </div>
         <div class="toolbar wrap">
           <button type="button" data-new-exception-ticket ${exceptionTicketSchemaAvailable ? "" : "disabled"}>新建异常工单</button>
@@ -3270,11 +3271,13 @@ async function loadExceptions() {
           <button class="ghost" type="button" data-reprocess-orders>重新识别地址</button>
         </div>
       </div>
-      <div class="mini-stats exception-stats">
-        <div class="danger-stat"><strong>${totalPending}</strong><span>全部待处理</span></div>
-        <div><strong>${openTickets.filter((ticket) => ticket.status === "待客服").length}</strong><span>待客服</span></div>
-        <div><strong>${pendingCustomerCount}</strong><span>待客户</span></div>
-        <div><strong>${processingCount}</strong><span>处理中</span></div>
+      <div class="exception-queue-selector" role="group" aria-label="工单处理队列">
+        <button id="exceptionCustomerQueue" class="ghost" type="button" aria-pressed="${!factoryQueue}">客服处理工单 <span>${customerTickets.length}</span></button>
+        <button id="exceptionFactoryQueue" class="ghost" type="button" aria-pressed="${factoryQueue}">工厂需要处理 <span>${factoryTickets.length}</span></button>
+      </div>
+      <div id="exceptionCustomerStats" class="mini-stats exception-stats ${factoryQueue ? "hidden" : ""}">
+        <div class="danger-stat"><strong>${customerTickets.length + currentExceptionRows.length}</strong><span>全部待处理</span></div>
+        ${EXCEPTION_OPEN_STATUSES.map((status) => `<div><strong>${customerTickets.filter((ticket) => ticket.status === status).length}</strong><span>${status}</span></div>`).join("")}
         <div><strong>${currentExceptionRows.length}</strong><span>地址/历史异常</span></div>
       </div>
       ${exceptionTicketSchemaAvailable ? "" : `<p class="warn exception-migration-note">${escapeHtml(exceptionTicketMigrationMessage())}</p>`}
@@ -3292,17 +3295,16 @@ async function loadExceptions() {
           <option value="">全部工单</option><option value="mine" ${ownerFilter === "mine" ? "selected" : ""}>我的工单</option>
         </select></label>
         <label class="field-group"><span>处理结果</span><select id="exceptionDecisionFilter" class="input">${exceptionHandlingFilterOptions(decisionFilter)}</select></label>
-        <label class="field-group"><span>处理方向</span><select id="exceptionTargetFilter" class="input">${[["", "全部工单"], ["customer_service", "客服处理"], ["factory", "发给工厂"], ["factory_replied", "工厂已回复，待确认"]].map(([key,label]) => `<option value="${key}" ${targetFilter === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+        <label id="exceptionFactoryStageFilter" class="field-group ${factoryQueue ? "" : "hidden"}"><span>工厂进度</span><select id="exceptionTargetFilter" class="input">${[["", "全部进度"], ["factory_waiting", "等待工厂处理"], ["factory_replied", "工厂已回复，待确认"]].map(([key,label]) => `<option value="${key}" ${targetFilter === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>
         <button id="clearExceptionFilters" class="ghost" type="button">清空筛选</button>
       </div>
       ${renderExceptionDateFilters("exception", dateFilter)}
       <p class="hint">地址/历史异常按订单创建或更新时间筛选。</p>
-      <p class="hint">点击“认领工单”“开始处理”或“标记待客户”可认领未分配的工单，“我的工单”显示当前账号负责的工单。</p>
-      <section class="exception-worklist" aria-labelledby="openExceptionTicketsTitle" data-exception-search-group>
-        <div class="section-heading compact-heading"><div><h3 id="openExceptionTicketsTitle">处理中工单</h3><p class="hint">按联系电话归组，同一客户的工单集中显示；有紧急工单的客户优先，组内紧急、较早提交的工单在前。</p></div><strong data-exception-match-count>${openTickets.length} 单</strong></div>
-        <div class="card-list">${renderExceptionTicketGroups(openTickets, "暂无处理中工单")}</div>
+      <section class="exception-worklist" aria-labelledby="openExceptionTicketsTitle" data-exception-search-group data-admin-exception-queue="customer_service">
+        <div class="section-heading compact-heading"><h3 id="openExceptionTicketsTitle">客服待处理</h3><strong data-exception-match-count>${customerTickets.length} 单</strong></div>
+        <div class="card-list">${renderExceptionTicketGroups(customerTickets, "暂无客服待处理工单")}</div>
       </section>
-      <details class="exception-legacy-section" data-exception-search-group ${currentExceptionRows.length ? "open" : ""}>
+      <details class="exception-legacy-section" data-exception-search-group data-admin-exception-queue="customer_service" ${currentExceptionRows.length ? "open" : ""}>
         <summary><span><strong>地址确认与历史异常</strong><small>保留原“异常修正”全部能力</small></span><b data-exception-match-count>${currentExceptionRows.length}</b></summary>
         <div class="mini-stats exception-stats legacy-stats">
           <div><strong>${quickConfirmCount}</strong><span>快速确认</span></div>
@@ -3311,7 +3313,12 @@ async function loadExceptions() {
         </div>
         <div class="card-list">${currentExceptionRows.map(renderExceptionCard).join("") || '<p class="hint">暂无地址或历史异常</p>'}</div>
       </details>
-      ${closedTickets.length ? `<details class="exception-legacy-section" data-exception-search-group><summary><span><strong>已结案工单</strong><small>按客户归组，仅供查询，不计入红色提醒</small></span><b data-exception-match-count>${closedTickets.length}</b></summary><div class="card-list">${renderExceptionTicketGroups(closedTickets)}</div></details>` : ""}
+      ${customerHistory.length ? `<details class="exception-legacy-section" data-exception-search-group data-admin-exception-queue="customer_service"><summary><span><strong>已结案工单</strong></span><b data-exception-match-count>${customerHistory.length}</b></summary><div class="card-list">${renderExceptionTicketGroups(customerHistory)}</div></details>` : ""}
+      <section class="exception-worklist" aria-labelledby="factoryExceptionWorklistTitle" data-exception-search-group data-admin-exception-queue="factory">
+        <div class="section-heading compact-heading"><h3 id="factoryExceptionWorklistTitle">工厂待处理 / 待后台确认</h3><strong data-exception-match-count>${factoryTickets.length} 单</strong></div>
+        <div class="card-list">${renderExceptionTicketGroups(factoryTickets, "暂无工厂待处理或待确认工单")}</div>
+      </section>
+      ${factoryHistory.length ? `<details class="exception-legacy-section" data-exception-search-group data-admin-exception-queue="factory"><summary><span><strong>工厂已结案</strong></span><b data-exception-match-count>${factoryHistory.length}</b></summary><div class="card-list">${renderExceptionTicketGroups(factoryHistory)}</div></details>` : ""}
     </section>`;
   updateExceptionSearchOffset();
   on("exceptionSearch", "input", applyExceptionSearch);
@@ -3320,6 +3327,8 @@ async function loadExceptions() {
   on("exceptionDecisionFilter", "change", applyExceptionSearch);
   bindExceptionDateFilters("exception", applyExceptionSearch);
   on("exceptionTargetFilter", "change", applyExceptionSearch);
+  on("exceptionCustomerQueue", "click", () => selectAdminExceptionQueue(false));
+  on("exceptionFactoryQueue", "click", () => selectAdminExceptionQueue(true));
   on("clearExceptionFilters", "click", () => {
     $("exceptionSearch").value = $("exceptionStatusFilter").value = $("exceptionOwnerFilter").value = $("exceptionDecisionFilter").value = "";
     clearExceptionDateFilters("exception");
@@ -3328,6 +3337,14 @@ async function loadExceptions() {
   });
   applyExceptionSearch();
   exceptionActionMessage = "";
+}
+
+function selectAdminExceptionQueue(factoryQueue) {
+  if (($("exceptionFactoryQueue").getAttribute("aria-pressed") === "true") === factoryQueue) return;
+  $("exceptionCustomerQueue").setAttribute("aria-pressed", String(!factoryQueue));
+  $("exceptionFactoryQueue").setAttribute("aria-pressed", String(factoryQueue));
+  $("exceptionStatusFilter").value = $("exceptionTargetFilter").value = "";
+  applyExceptionSearch();
 }
 
 function updateExceptionSearchOffset() {
@@ -3477,16 +3494,30 @@ function applyExceptionSearch() {
   const decision = $("exceptionDecisionFilter")?.value || "";
   const dateFilter = readExceptionDateFilter("exception");
   updateExceptionDateHint("exception", dateFilter);
+  const factoryQueue = $("exceptionFactoryQueue")?.getAttribute?.("aria-pressed") === "true";
+  const queue = factoryQueue ? "factory" : "customer_service";
+  $("exceptionCustomerStats")?.classList?.toggle("hidden", factoryQueue);
+  $("exceptionFactoryStageFilter")?.classList?.toggle("hidden", !factoryQueue);
   const target = $("exceptionTargetFilter")?.value || "";
   const searching = terms.length > 0 || Boolean(statusFilter) || mine || Boolean(decision) || dateFilter.active || Boolean(target);
+  const matchesFactoryProgress = (card) => {
+    if (!target) return true;
+    if (target !== "factory_waiting" && target !== "factory_replied") return card.dataset.exceptionTarget === target;
+    return card.dataset.exceptionTarget === "factory" && EXCEPTION_OPEN_STATUSES.includes(card.dataset.exceptionTicketStatus)
+      && (card.dataset.exceptionFactoryProgress === "replied") === (target === "factory_replied");
+  };
   const matchesFilters = (card) => terms.every((term) => card.dataset.exceptionSearch.includes(term))
     && (!statusFilter || card.dataset.exceptionTicketStatus === statusFilter)
     && (!decision || card.dataset.exceptionHandling === decision)
     && exceptionMatchesDate({ created_at: card.dataset.exceptionCreated, updated_at: card.dataset.exceptionUpdated, resolved_at: card.dataset.exceptionResolved }, dateFilter)
-    && (!target || (target === "factory_replied" ? card.dataset.exceptionTarget === "factory" && card.dataset.exceptionFactoryProgress === "replied" && EXCEPTION_OPEN_STATUSES.includes(card.dataset.exceptionTicketStatus) : card.dataset.exceptionTarget === target))
+    && matchesFactoryProgress(card)
     && (!mine || Boolean(currentUser?.id) && card.dataset.exceptionAssignee === currentUser.id);
   let totalMatches = 0;
   for (const group of $("adminExceptions").querySelectorAll("[data-exception-search-group]")) {
+    if (group.dataset?.adminExceptionQueue && group.dataset.adminExceptionQueue !== queue) {
+      group.classList.toggle("hidden", true);
+      continue;
+    }
     let matches = 0;
     for (const card of group.querySelectorAll("[data-exception-search]")) {
       const match = matchesFilters(card);
@@ -3549,6 +3580,16 @@ function renderExceptionTicketCard(ticket) {
   const evidenceKey = `exception-ticket-${ticket.id}`;
   const evidenceUrls = ticket.evidenceUrls || [];
   const evidencePaths = ticket.evidencePaths || (Array.isArray(ticket.evidence_paths) ? ticket.evidence_paths : []);
+  const ticketId = escapeHtml(ticket.id);
+  const canConclude = !resolved && (!toFactory || ticket.factory_progress === "replied");
+  const canStart = !resolved && !toFactory;
+  const moreActions = [
+    canStart && !ticket.assignee_id ? `<button class="ghost" type="button" data-claim-exception-ticket="${ticketId}">认领工单</button>` : "",
+    canStart ? `<button class="ghost" type="button" data-exception-status="${ticketId}" data-status="待客户">标记待客户</button>` : "",
+    item.id && order.id && !resolved ? `<button class="ghost" type="button" data-schedule-retry-item="${escapeHtml(item.id)}" data-retry-order="${escapeHtml(order.id)}" data-retry-ticket="${ticketId}">安排补取</button>` : "",
+    resolved || canStart ? `<button class="ghost" type="button" data-edit-exception-handling="${ticketId}">${resolved ? "修改处理结论" : "编辑处理记录"}</button>` : "",
+    toFactory && canConclude ? `<button class="ghost" type="button" data-factory-work="${ticketId}" data-work-action="reopen">退回工厂重处理</button>` : "",
+  ].filter(Boolean);
   const searchable = exceptionSearchText(order, [
     barcode, displayWashLabelBarcode(item.barcode), ticket.ticket_type, ticket.status, ticket.description,
     item.product_name, item.spec, exceptionHandlingLabel(decision), ticket.factory_reply,
@@ -3564,7 +3605,7 @@ function renderExceptionTicketCard(ticket) {
       <p class="exception-ticket-description">${escapeHtml(ticket.description || "未填写问题说明")}</p>
       ${toFactory ? `<p class="hint">后台发给工厂 · 工厂回复后由后台确认结案</p>${renderFactoryWorkReply(ticket)}` : ""}
       <p class="exception-handling-line">处理结论 <strong class="handling-decision ${decision}">${exceptionHandlingLabel(decision)}</strong></p>
-      <div class="exception-ticket-meta"><span>订单 ${escapeHtml(order.order_no || "—")}</span><span>${escapeHtml(item.spec || item.product_name || "物品待核对")}</span><span>${escapeHtml(ticket.source || "后台")}</span><span>${escapeHtml(formatDateTime(ticket.created_at, true))}</span><span>负责人 ${escapeHtml(assigneeName)}</span></div>
+      <div class="exception-ticket-meta"><span>订单 ${escapeHtml(order.order_no || "—")}</span><span>${escapeHtml(item.spec || item.product_name || "物品待核对")}</span><span>${escapeHtml(ticket.source || "后台")}</span><span>${escapeHtml(formatDateTime(ticket.created_at, true))}</span><span>负责人 ${escapeHtml(assigneeName)}</span>${ticket.order_id || order.id ? `<button class="ghost local-order-link" type="button" data-detail="${escapeHtml(ticket.order_id || order.id)}">关联订单</button>` : ""}</div>
       ${evidenceUrls.length ? `<div class="exception-evidence-grid">${evidenceUrls.map((url, index) => {
         const singleImageKey = `${evidenceKey}-${index}`;
         imagePreviewMap.set(singleImageKey, [url]);
@@ -3575,10 +3616,11 @@ function renderExceptionTicketCard(ticket) {
       ${ticket.customer_reply ? `<p><strong>客户回复：</strong>${escapeHtml(ticket.customer_reply)}</p>` : ""}
       ${ticket.resolution ? `<p><strong>处理结果：</strong>${escapeHtml(ticket.resolution)}</p>` : ""}
       <div class="actions exception-ticket-actions">
-        ${!resolved && !ticket.assignee_id ? `<button class="ghost" type="button" data-claim-exception-ticket="${escapeHtml(ticket.id)}">认领工单</button>` : ""}
-        ${toFactory ? "" : `<button class="ghost" type="button" data-copy-exception-message="${ticket.id}">复制客户沟通内容</button>`}
-        ${item.id && order.id && !resolved ? `<button class="ghost" type="button" data-schedule-retry-item="${escapeHtml(item.id)}" data-retry-order="${escapeHtml(order.id)}" data-retry-ticket="${escapeHtml(ticket.id)}">安排补取</button>` : ""}
-        ${resolved ? `<button class="ghost" type="button" data-edit-exception-handling="${ticket.id}">修改处理结论</button>` : toFactory ? ticket.factory_progress === "replied" ? `<button type="button" data-exception-status="${ticket.id}" data-status="已解决">确认处理 / 选择结论</button><button class="ghost" type="button" data-factory-work="${ticket.id}" data-work-action="reopen">退回工厂重处理</button>` : '<span class="hint">等待工厂处理并回复</span>' : `<button class="ghost" type="button" data-exception-status="${ticket.id}" data-status="待客户">标记待客户</button><button class="ghost" type="button" data-exception-status="${ticket.id}" data-status="处理中">开始处理</button><button type="button" data-exception-status="${ticket.id}" data-status="已解决">处理完成 / 选择结论</button>`}
+        ${canStart ? `<button type="button" data-exception-status="${ticketId}" data-status="处理中" ${ticket.status === "处理中" && ticket.assignee_id ? "disabled" : ""}>开始处理</button>` : ""}
+        ${toFactory ? "" : `<button class="ghost" type="button" data-copy-exception-message="${ticketId}">复制沟通</button>`}
+        ${canConclude ? `<button class="${canStart ? "ghost" : ""}" type="button" data-exception-status="${ticketId}" data-status="已解决">处理完成 / 选择结论</button>` : ""}
+        ${toFactory && !resolved && !canConclude ? '<span class="hint">等待工厂回复</span>' : ""}
+        ${moreActions.length ? `<details class="local-ticket-more"><summary>更多操作</summary>${moreActions.join("")}</details>` : ""}
       </div>
     </article>`;
 }
@@ -3950,7 +3992,10 @@ async function updateExceptionTicketStatus(ticketId, status) {
   if (exceptionTicketBusy || !sb || !currentUser || currentProfile?.role !== "admin" || !EXCEPTION_OPEN_STATUSES.concat(["已解决", "已关闭"]).includes(status)) return;
   const ticket = currentExceptionTickets.find((row) => row.id === ticketId);
   if (!ticket) return;
-  if (["处理中", "已解决", "已关闭"].includes(status)) return openExceptionHandlingDialog(ticketId, status);
+  if (["已解决", "已关闭"].includes(status)) return openExceptionHandlingDialog(ticketId, status);
+  const starting = status === "处理中";
+  if (starting && (ticket.target_team === "factory" || !EXCEPTION_OPEN_STATUSES.includes(ticket.status)
+    || (ticket.status === "处理中" && ticket.assignee_id))) return;
   const client = sb;
   const userId = currentUser.id;
   const update = { status, updated_at: new Date().toISOString(), assignee_id: ticket.assignee_id || userId };
@@ -3966,7 +4011,9 @@ async function updateExceptionTicketStatus(ticketId, status) {
       return;
     }
     await insertLog({ orderId: ticket.order_id, itemId: ticket.item_id, barcode: ticket.barcode, status: `异常工单${status}`, note: update.resolution || update.customer_reply || ticket.description });
-    exceptionActionMessage = `工单已更新为“${status}”`;
+    exceptionActionMessage = starting && !ticket.assignee_id
+      ? "已认领并开始处理，可在“我的工单”中查看"
+      : `工单已更新为“${status}”`;
     await Promise.all([loadExceptions(), loadStats()]);
   } catch (error) {
     if (client === sb && userId === currentUser?.id) alert(`未确认保存结果，请刷新后核对。${error.message || ""}`);

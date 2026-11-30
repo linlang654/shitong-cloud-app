@@ -107,6 +107,21 @@ test('status changes automatically claim unassigned tickets and preserve an exis
   assert.equal(owned.status, '待客户');
 });
 
+test('start processing assigns an unclaimed ticket in the same update and keeps existing owners', async () => {
+  const s = setup();
+  const unclaimed = s.addTicket('unclaimed');
+  const assigned = s.addTicket('assigned', 'admin-b', '待客户');
+  await s.context.updateExceptionTicketStatus('unclaimed', '处理中');
+  const confirmation = s.run('exceptionActionMessage');
+  await s.context.updateExceptionTicketStatus('assigned', '处理中');
+  assert.equal(s.writes.length, 2);
+  assert.equal(unclaimed.assignee_id, 'admin-a');
+  assert.equal(unclaimed.status, '处理中');
+  assert.equal(assigned.assignee_id, 'admin-b');
+  assert.equal(assigned.status, '处理中');
+  assert.match(confirmation, /已认领并开始处理/);
+});
+
 test('concurrent claim or status update conflicts do not overwrite another administrator', async () => {
   for (const action of ['claim', 'status']) {
     const s = setup();

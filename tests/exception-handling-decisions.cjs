@@ -29,9 +29,9 @@ function setup() {
   return { context, run, node, calls, refreshed, fail: (value) => { error = value; } };
 }
 
-test('processing and completion open structured options instead of writing a free-form conclusion', async () => {
+test('editing processing notes and completing a ticket use the structured options', async () => {
   const s = setup();
-  await s.context.updateExceptionTicketStatus('ticket', '处理中');
+  s.context.openExceptionHandlingDialog('ticket', '处理中');
   assert.equal(s.node('exceptionHandlingDialog').open, true);
   assert.equal(s.node('exceptionHandlingStatus').value, '处理中');
   assert.equal(s.calls.length, 0);
