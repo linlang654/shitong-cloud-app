@@ -3621,6 +3621,7 @@ function renderExceptionTicketCard(ticket) {
         ${canConclude ? `<button class="${canStart ? "ghost" : ""}" type="button" data-exception-status="${ticketId}" data-status="已解决">处理完成 / 选择结论</button>` : ""}
         ${toFactory && !resolved && !canConclude ? '<span class="hint">等待工厂回复</span>' : ""}
         ${moreActions.length ? `<details class="local-ticket-more"><summary>更多操作</summary>${moreActions.join("")}</details>` : ""}
+        ${toFactory ? "" : '<p class="hint hidden" data-exception-copy-status role="status"></p>'}
       </div>
     </article>`;
 }
@@ -4092,8 +4093,8 @@ async function saveExceptionHandling() {
   }
 }
 
-async function copyExceptionCustomerMessage(ticketId) {
-  const ticket = currentExceptionTickets.find((row) => row.id === ticketId);
+async function copyExceptionCustomerMessage(button) {
+  const ticket = currentExceptionTickets.find((row) => row.id === button.dataset.copyExceptionMessage);
   if (!ticket) return;
   const order = relationOne(ticket.orders);
   const greeting = order.customer_name ? `${order.customer_name}同学你好，` : "你好，";
@@ -4107,9 +4108,15 @@ async function copyExceptionCustomerMessage(ticketId) {
   const content = ticket.ticket_type === "原有破损"
     ? `${greeting}你的物品${riskDescription ? `有${riskDescription}的情况，清洗后${riskDescription}可能会加重，` : "有原有破损，清洗后可能会加重，"}麻烦确认一下是否要继续清洗，谢谢！`
     : `${greeting}你的物品${originalDescription ? `有${originalDescription}的情况，` : `出现${ticket.ticket_type}的情况，`}麻烦确认一下是否继续清洗，谢谢！`;
-  await copyText(content);
-  exceptionActionMessage = "客户沟通内容已复制，可直接粘贴到微信";
-  await loadExceptions();
+  const feedback = button.parentElement.querySelector("[data-exception-copy-status]");
+  try {
+    await copyText(content);
+    feedback.className = "hint";
+    feedback.textContent = "沟通内容已复制";
+  } catch {
+    feedback.className = "warn";
+    feedback.textContent = `复制失败，请手动复制：${content}`;
+  }
 }
 
 function renderExceptionCard(order) {
@@ -8929,23 +8936,27 @@ function undoLastFactoryScan() {
 async function copyText(value) {
   const content = String(value || "");
   if (!content) return;
-  try {
-    if (navigator.clipboard?.writeText) {
+  if (navigator.clipboard?.writeText) {
+    try {
       await navigator.clipboard.writeText(content);
-    } else {
-      const input = document.createElement("textarea");
-      input.value = content;
-      input.setAttribute("readonly", "");
-      input.style.position = "fixed";
-      input.style.opacity = "0";
-      document.body.appendChild(input);
-      input.select();
-      document.execCommand("copy");
-      input.remove();
+      return;
+    } catch {
+      // Try the selection-based copy method when clipboard access is unavailable.
     }
-    alert("客服电话已复制");
-  } catch (error) {
-    alert(`复制失败，请手动复制：${content}`);
+  }
+  const input = document.createElement("textarea");
+  const activeElement = document.activeElement;
+  input.value = content;
+  input.setAttribute("readonly", "");
+  input.style.position = "fixed";
+  input.style.opacity = "0";
+  document.body.appendChild(input);
+  try {
+    input.select();
+    if (!document.execCommand("copy")) throw new Error("复制失败");
+  } finally {
+    input.remove();
+    activeElement?.focus({ preventScroll: true });
   }
 }
 
@@ -9279,7 +9290,14 @@ function bindEvents() {
     if (event.key === "Enter") processManualFactoryScan();
   });
   on("trackBtn", "click", trackByPhone);
-  on("copyServicePhoneBtn", "click", () => copyText(AFTER_SALES_PHONE));
+  on("copyServicePhoneBtn", "click", async () => {
+    try {
+      await copyText(AFTER_SALES_PHONE);
+      alert("客服电话已复制");
+    } catch {
+      alert(`复制失败，请手动复制：${AFTER_SALES_PHONE}`);
+    }
+  });
   on("studentPhone", "keydown", (event) => {
     if (event.key === "Enter") trackByPhone();
   });
@@ -9335,7 +9353,7 @@ function bindEvents() {
     const claimExceptionBtn = event.target.closest("[data-claim-exception-ticket]");
     if (claimExceptionBtn) claimExceptionTicket(claimExceptionBtn.dataset.claimExceptionTicket);
     const copyExceptionBtn = event.target.closest("[data-copy-exception-message]");
-    if (copyExceptionBtn) copyExceptionCustomerMessage(copyExceptionBtn.dataset.copyExceptionMessage);
+    if (copyExceptionBtn) copyExceptionCustomerMessage(copyExceptionBtn);
     const scheduleRetryBtn = event.target.closest("[data-schedule-retry-item]");
     if (scheduleRetryBtn) scheduleRetryPickupFromUi(scheduleRetryBtn.dataset.scheduleRetryItem, scheduleRetryBtn.dataset.retryOrder, scheduleRetryBtn.dataset.retryTicket || null);
     const exceptionEvidenceBtn = event.target.closest("[data-exception-evidence-single]");
@@ -9509,7 +9527,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=114", { updateViaCache: "none" })
+    .register("./sw.js?v=115", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }

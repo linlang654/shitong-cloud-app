@@ -1,14 +1,14 @@
-const CACHE_NAME = "shitong-cloud-v114";
+const CACHE_NAME = "shitong-cloud-v115";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=114",
-  "./app.js?v=114",
-  "./local-ui.css?v=114",
-  "./local-ui.js?v=114",
-  "./mobile-ui.css?v=114",
-  "./mobile-ui.js?v=114",
-  "./floating-search.css?v=114",
+  "./styles.css?v=115",
+  "./app.js?v=115",
+  "./local-ui.css?v=115",
+  "./local-ui.js?v=115",
+  "./mobile-ui.css?v=115",
+  "./mobile-ui.js?v=115",
+  "./floating-search.css?v=115",
   "./manifest.webmanifest",
   "./courier.html",
   "./factory.html",
