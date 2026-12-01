@@ -1539,8 +1539,16 @@ function countFromText(value) {
   return counts.length ? Math.max(...counts) : 0;
 }
 
-function itemCount(row) {
-  return countFromText(field(row, ["规格", "规格名称"])) || countFromText(field(row, ["商品名称", "商品"])) || Math.max(1, Math.floor(numberValue(field(row, ["数量", "商品数量"]))) || 1);
+function washPackageSize(row) {
+  return countFromText(field(row, ["规格", "规格名称"]))
+    || countFromText(field(row, ["商品名称", "商品"]));
+}
+
+function itemCount(row, packageSize = washPackageSize(row)) {
+  const purchaseCount = ["数量", "商品数量", "购买数量", "下单数量"]
+    .map((name) => numberValue(text(row[name]).normalize("NFKC")))
+    .find((count) => Number.isSafeInteger(count) && count > 0);
+  return (packageSize || 1) * (purchaseCount || 1);
 }
 
 function barcodePrefix(row, pickupDate) {
@@ -1607,8 +1615,10 @@ function rowsToWorkItems(rows) {
   valid.forEach((row) => {
     const dorm = extractDormInfo(row);
     const pickupDate = calculatePickupDate(row);
-    for (let index = 1; index <= itemCount(row); index += 1) {
-      items.push({ row, dorm, pickupDate, index, prefix: barcodePrefix(row, pickupDate) });
+    const packageSize = washPackageSize(row);
+    const count = itemCount(row, packageSize);
+    for (let index = 1; index <= count; index += 1) {
+      items.push({ row, dorm, pickupDate, index, prefix: barcodePrefix(row, pickupDate), extraPackageItem: packageSize > 0 && index > packageSize });
     }
   });
   items.sort((a, b) => `${a.dorm.school}${a.dorm.campus}${a.dorm.building}`.localeCompare(`${b.dorm.school}${b.dorm.campus}${b.dorm.building}`, "zh-Hans-CN", { numeric: true }));
@@ -1995,6 +2005,7 @@ async function handleImport(event) {
     );
     const itemPayloads = [];
     const itemMeta = new Map();
+    const completedPackageOrders = new Set();
     let skippedItems = 0;
     workItems.forEach((workItem) => {
       const sourceKey = `${importKey(workItem.row)}|${workItem.index}`;
@@ -2004,6 +2015,10 @@ async function handleImport(event) {
       }
       const orderNo = text(field(workItem.row, ["订单号", "订单编号"]));
       const order = orderCache.get(orderNo);
+      if (workItem.extraPackageItem && ["已送达", "已退单", "已完结"].includes(order.order_status)) {
+        completedPackageOrders.add(orderNo);
+        return;
+      }
       const barcode = deferBarcodes
         ? `pending:${workItem.prefix}:${crypto.randomUUID()}`
         : nextBarcode(counters, workItem.prefix);
@@ -2035,11 +2050,12 @@ async function handleImport(event) {
     const createdItems = createdItemRows.length;
     skippedItems += itemPayloads.length - createdItems;
     const labelNotice = deferBarcodes && createdItems ? "请先导入同一取件日期的全部订单，再导出水洗标统一编号。" : "";
+    const completedNotice = completedPackageOrders.size ? `其中 ${completedPackageOrders.size} 单已结束，按原有物品处理。` : "";
     await updateImportBatch(batch.id, newOrders.length, createdItems);
     await refreshAll();
     $("adminImportStatus").innerHTML = renderImportDiagnosis(
       diagnosis,
-      `导入完成：${orderCache.size} 个订单，新增 ${createdItems} 件物品，跳过重复 ${skippedItems} 件。新增订单 ${newOrders.length} 单，保留已有订单 ${orderCache.size - newOrders.length} 单。新增订单地址识别：自动通过 ${recognitionSummary.high} 单，快速确认 ${recognitionSummary.confirm} 单，需补充信息 ${recognitionSummary.review} 单。${labelNotice}`,
+      `导入完成：${orderCache.size} 个订单，新增 ${createdItems} 件物品，跳过重复 ${skippedItems} 件。新增订单 ${newOrders.length} 单，保留已有订单 ${orderCache.size - newOrders.length} 单。新增订单地址识别：自动通过 ${recognitionSummary.high} 单，快速确认 ${recognitionSummary.confirm} 单，需补充信息 ${recognitionSummary.review} 单。${completedNotice}${labelNotice}`,
     );
   } catch (error) {
     console.error(error);
@@ -9527,7 +9543,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=115", { updateViaCache: "none" })
+    .register("./sw.js?v=116", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }

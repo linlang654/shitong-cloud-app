@@ -186,12 +186,13 @@ function labelColumns({ rows }) {
 }
 
 function importFile(orders) {
-  const rows = orders.map(([name, building, spec = '1双']) => ({
+  const rows = orders.map(([name, building, spec = '1双', purchaseCount]) => ({
     订单号: name,
     状态: '已支付',
     所属商家: '事事超级洗护',
     商品名称: '普通鞋',
     规格: spec,
+    数量: purchaseCount,
     姓名: name,
     电话: '13800000000',
     表单信息: `师大东区：${building}`,
@@ -202,6 +203,55 @@ function importFile(orders) {
   const buffer = xlsx.write(book, { type: 'buffer', bookType: 'xlsx' });
   return { name: '订单.xlsx', arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) };
 }
+
+test('an Excel order with two three-item packages adds six labels, and reimport keeps the first three', async () => {
+  const items = [];
+  const s = setup(items);
+  s.run(`
+    detectSettlementSchemaAvailability = async () => false;
+    loadRecognitionRules = async () => {};
+    refreshAll = async () => {};
+  `);
+  const upload = (purchaseCount) => s.context.handleImport({
+    target: { files: [importFile([['bundle-order', '12栋', '任选3件（限一件羽绒服）', purchaseCount]])] },
+  });
+  await upload(undefined);
+  await s.context.exportWashLabels();
+  const issued = items.map(({ id, barcode, source_key }) => ({ id, barcode, source_key }));
+  assert.equal(issued.length, 3);
+  await upload(2);
+  assert.equal(items.length, 6);
+  assert.equal(s.importedOrders.size, 1);
+  assert.deepEqual(items.slice(0, 3).map(({ id, barcode, source_key }) => ({ id, barcode, source_key })), issued);
+  assert.match(s.node('adminImportStatus').innerHTML, /新增 3 件物品，跳过重复 3 件/);
+  await upload(2);
+  assert.equal(items.length, 6);
+  assert.match(s.node('adminImportStatus').innerHTML, /新增 0 件物品，跳过重复 6 件/);
+  assert.equal(s.context.itemCount({ 规格: '普通鞋2双', 退款数量: 5 }), 2);
+  assert.equal(s.context.itemCount({ 商品名称: '洗护', 商品数量: '２' }), 2);
+});
+
+test('reimport does not reopen a delivered order because of additional package quantity', async () => {
+  const items = [];
+  const s = setup(items);
+  s.run(`
+    detectSettlementSchemaAvailability = async () => false;
+    loadRecognitionRules = async () => {};
+    refreshAll = async () => {};
+  `);
+  const upload = (purchaseCount) => s.context.handleImport({
+    target: { files: [importFile([['completed-order', '12栋', '任选3件', purchaseCount]])] },
+  });
+  await upload(undefined);
+  const order = s.importedOrders.get('order-completed-order');
+  order.order_status = '已送达';
+  items.forEach((item) => { item.item_status = '已送达'; });
+  await upload(2);
+  assert.equal(order.order_status, '已送达');
+  assert.equal(items.length, 3);
+  assert.ok(items.every((item) => item.item_status === '已送达'));
+  assert.match(s.node('adminImportStatus').innerHTML, /1 单已结束/);
+});
 
 test('two imports defer numbering and a concurrent duplicate does not replace a staged item', async () => {
   const items = [];
