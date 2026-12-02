@@ -165,6 +165,9 @@ let recognitionRules = [];
 const imagePreviewMap = new Map();
 let orderManagementRows = [];
 let orderManagementLoad = null;
+let orderNotePage = null;
+let orderNoteEdit = null;
+let orderNoteSaving = false;
 let orderOverdueLoad = null;
 const orderStatusEditsBusy = new Set();
 let orderStatusStatsTimer;
@@ -719,6 +722,10 @@ async function signOut() {
   $("manualOrderMessage")?.replaceChildren();
   $("adminManualOrderStatus")?.replaceChildren();
   $("orderManualOrderStatus")?.replaceChildren();
+  orderNotePage = null;
+  orderNoteEdit = null;
+  orderNoteSaving = false;
+  $("orderNoteDialog")?.close();
   $("adminOrderDeleteStatus")?.replaceChildren();
   $("manualOrderDialog")?.close();
   if ($("sessionLabel")) $("sessionLabel").textContent = "已连接，未登录";
@@ -2894,7 +2901,7 @@ function renderOrderManagement() {
       <p id="orderFilterSummary" class="hint" aria-live="polite"></p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>订单号</th><th>姓名</th><th>电话</th><th>宿舍</th><th>状态</th><th>积压时长</th><th>环节 / 责任人</th><th>付款时间</th><th>下单时间</th><th>物品数</th><th>操作</th></tr></thead>
+          <thead><tr><th>订单号</th><th>姓名</th><th>电话</th><th>宿舍</th><th>状态</th><th>积压时长</th><th>环节 / 责任人</th><th>付款时间</th><th>下单时间</th><th>物品数</th><th class="order-note-column">内部备注</th><th>操作</th></tr></thead>
           <tbody id="orderRows"></tbody>
         </table>
       </div>
@@ -2965,7 +2972,7 @@ async function applyOrderFilters() {
   }
 
   const rows = searchHistory ? filteredOrderRows(orderManagementRows, filters) : orderManagementRows.slice(0, RECENT_ORDER_LIMIT);
-  table.innerHTML = renderOrderRows(rows);
+  showOrderManagementRows(table, rows);
   const scope = searchHistory ? "全部订单" : "最近订单";
   summary.textContent = `${scope}，共 ${rows.length} 单。${orderFilterHelp()}`;
 }
@@ -3074,7 +3081,7 @@ async function loadOrderManagementStagePage(load, filters, table, summary) {
     load.page = Math.min(load.page, pageCount - 1);
     if (!load.rowsBeforeStageFilter) load.rowsBeforeStageFilter = orderManagementRows;
     orderManagementRows = rows.slice(load.page * ORDER_MANAGEMENT_PAGE_SIZE, (load.page + 1) * ORDER_MANAGEMENT_PAGE_SIZE);
-    table.innerHTML = renderOrderRows(orderManagementRows);
+    showOrderManagementRows(table, orderManagementRows);
     const overdue = orderDashboardFilter ? `${overdueFilterLabel()}，` : "";
     const returnHelp = stage === "return_wash" ? "包含待退回、已退回和未取件退单。" : "";
     summary.textContent = `${label}，${overdue}共 ${load.total} 单。${returnHelp}${orderFilterHelp()}`;
@@ -3119,7 +3126,7 @@ async function loadOrderManagementPage(load, filters, table, summary) {
       load.page = pageCount - 1;
       return loadOrderManagementPage(load, filters, table, summary);
     }
-    table.innerHTML = renderOrderRows(orderManagementRows);
+    showOrderManagementRows(table, orderManagementRows);
     const overdue = orderDashboardFilter ? `${overdueFilterLabel()}，` : "";
     summary.textContent = `全部订单，${overdue}共 ${load.total} 单。${orderFilterHelp()}`;
     $("orderPagination").classList.toggle("hidden", pageCount <= 1);
@@ -3198,8 +3205,106 @@ function renderOrderRows(rows) {
       <td>${escapeHtml(formatDateTime(order.pay_time))}</td>
       <td>${escapeHtml(formatDateTime(order.order_time))}</td>
       <td>${order.item_count ?? order.order_items?.length ?? 0}</td>
+      <td class="order-note-column" data-order-note-cell="${escapeHtml(order.id)}"><button class="ghost small order-note-button" type="button" data-edit-order-note disabled>…</button></td>
       <td><button class="ghost small" type="button" data-detail="${order.id}">详情</button></td>
-    </tr>`).join("") || '<tr><td colspan="11">暂无符合条件的订单</td></tr>';
+    </tr>`).join("") || '<tr><td colspan="12">暂无符合条件的订单</td></tr>';
+}
+
+function canEditOrderNotes() {
+  return APP_MODE === "admin" && currentProfile?.role === "admin" && Boolean(currentUser) && isWashLabelBusinessProject();
+}
+
+function showOrderManagementRows(table, rows) {
+  table.innerHTML = renderOrderRows(rows);
+  if (canEditOrderNotes()) loadOrderNotePage(table, rows);
+}
+
+function updateOrderNoteCell(cell, record, error) {
+  const button = cell.querySelector("[data-edit-order-note]");
+  const note = record?.note || "";
+  button.textContent = error ? "暂不可用" : note || "添加备注";
+  button.title = error ? "内部备注读取失败，刷新后重试" : note;
+  button.disabled = Boolean(error);
+  button.classList.toggle("has-note", Boolean(note));
+}
+
+async function loadOrderNotePage(table, rows) {
+  const page = { table, rows, client: sb, userId: currentUser.id, records: new Map() };
+  orderNotePage = page;
+  const cells = [...table.querySelectorAll("[data-order-note-cell]")];
+  const ids = cells.map((cell) => cell.dataset.orderNoteCell);
+  try {
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const { data, error } = await page.client.from("admin_order_notes").select("order_id,note,revision")
+        .in("order_id", ids.slice(offset, offset + 100));
+      if (error) throw error;
+      for (const record of data || []) page.records.set(record.order_id, record);
+    }
+    if (orderNotePage !== page || page.client !== sb || page.userId !== currentUser?.id) return;
+    for (const cell of cells) updateOrderNoteCell(cell, page.records.get(cell.dataset.orderNoteCell));
+  } catch (error) {
+    if (orderNotePage !== page || page.client !== sb || page.userId !== currentUser?.id) return;
+    for (const cell of cells) updateOrderNoteCell(cell, null, error);
+  }
+}
+
+function openOrderNote(orderId) {
+  const page = orderNotePage;
+  if (!canEditOrderNotes() || !page || orderNoteSaving || page.client !== sb || page.userId !== currentUser.id) return;
+  const order = page.rows.find((row) => row.id === orderId);
+  if (!order) return;
+  const record = page.records.get(orderId);
+  orderNoteEdit = { page, orderId, revision: record?.revision, original: record?.note || "" };
+  $("orderNoteOrderNo").textContent = order.order_no;
+  $("orderNoteInput").value = orderNoteEdit.original;
+  $("orderNoteInput").readOnly = false;
+  $("saveOrderNoteBtn").disabled = false;
+  setMessage("orderNoteMessage", "");
+  $("orderNoteDialog").showModal();
+  $("orderNoteInput").focus();
+}
+
+async function saveOrderNote(event) {
+  event.preventDefault();
+  const edit = orderNoteEdit;
+  if (!edit || orderNoteSaving || !canEditOrderNotes() || !$("orderNoteDialog").open) return;
+  const { page, orderId } = edit;
+  if (page.client !== sb || page.userId !== currentUser?.id) return;
+  const note = $("orderNoteInput").value.trim();
+  if (note === edit.original) return $("orderNoteDialog").close();
+  const isCurrent = () => orderNoteEdit === edit && page.client === sb && page.userId === currentUser?.id;
+  const saveButton = $("saveOrderNoteBtn");
+  const input = $("orderNoteInput");
+  orderNoteSaving = saveButton.disabled = input.readOnly = true;
+  setMessage("orderNoteMessage", "正在保存…");
+  try {
+    const data = { note, revision: crypto.randomUUID() };
+    const notes = page.client.from("admin_order_notes");
+    const query = edit.revision
+      ? notes.update(data).eq("order_id", orderId).eq("revision", edit.revision)
+      : notes.insert({ order_id: orderId, ...data });
+    const result = await query.select("order_id,note,revision").maybeSingle();
+    if (!isCurrent()) return;
+    if ((!result.error && !result.data) || result.error?.code === "23505") {
+      const visible = orderNotePage;
+      if (visible?.client === page.client && visible.userId === page.userId) loadOrderNotePage(visible.table, visible.rows);
+      return setMessage("orderNoteMessage", "这条备注已被其他管理员更新。请复制当前内容，关闭后重新打开核对。", "warn");
+    }
+    if (result.error) throw result.error;
+    const visible = orderNotePage;
+    if (visible?.client === page.client && visible.userId === page.userId) {
+      visible.records.set(orderId, result.data);
+      const cell = visible.table.querySelector(`[data-order-note-cell="${CSS.escape(orderId)}"]`);
+      if (cell) updateOrderNoteCell(cell, result.data);
+    }
+    $("orderNoteDialog").close();
+  } catch (error) {
+    if (isCurrent()) setMessage("orderNoteMessage", "备注保存失败，请重试。", "warn");
+  } finally {
+    if (isCurrent()) {
+      orderNoteSaving = saveButton.disabled = input.readOnly = false;
+    }
+  }
 }
 
 function bindOrderManagementFilters() {
@@ -9710,6 +9815,9 @@ function bindEvents() {
     if (event.key === "Enter") login();
   });
   on("closeOrderDialogBtn", "click", () => $("orderDialog")?.close());
+  on("orderNoteForm", "submit", saveOrderNote);
+  on("closeOrderNoteBtn", "click", () => { if (!orderNoteSaving) $("orderNoteDialog").close(); });
+  on("orderNoteDialog", "cancel", (event) => { if (orderNoteSaving) event.preventDefault(); });
   document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => switchView(tab.dataset.view)));
   document.querySelectorAll(".subtab").forEach((tab) => tab.addEventListener("click", () => switchAdminSection(tab.dataset.adminSection)));
   document.addEventListener("click", (event) => {
@@ -9821,6 +9929,8 @@ function bindEvents() {
     if (event.target.closest("[data-close-return-delivery]")) $("returnDeliveryDialog")?.close();
     const previewBtn = event.target.closest("[data-preview-images]");
     if (previewBtn) showImagePreview(previewBtn.dataset.previewImages);
+    const orderNoteButton = event.target.closest("[data-edit-order-note]");
+    if (orderNoteButton) openOrderNote(orderNoteButton.closest("[data-order-note-cell]").dataset.orderNoteCell);
     const detailBtn = event.target.closest("[data-detail]");
     if (detailBtn) showOrderDetail(detailBtn.dataset.detail);
     const saveOrderAddressBtn = event.target.closest("[data-save-order-address]");
@@ -9956,7 +10066,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=120", { updateViaCache: "none" })
+    .register("./sw.js?v=121", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }

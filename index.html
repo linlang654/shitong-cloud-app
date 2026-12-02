@@ -6,11 +6,11 @@
     <meta name="theme-color" content="#f26a1b" />
     <title>事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="./styles.css?v=120" />
+    <link rel="stylesheet" href="./styles.css?v=121" />
     <script src="./vendor/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <link rel="stylesheet" href="./local-ui.css?v=120" />
-    <link rel="stylesheet" href="./floating-search.css?v=120" />
+    <link rel="stylesheet" href="./local-ui.css?v=121" />
+    <link rel="stylesheet" href="./floating-search.css?v=121" />
   </head>
   <body data-app-mode="admin">
     <header class="topbar">
@@ -399,6 +399,21 @@
       </div>
     </dialog>
 
+    <dialog id="orderNoteDialog" class="modal order-note-dialog" aria-labelledby="orderNoteTitle">
+      <div class="modal-head">
+        <h2 id="orderNoteTitle">内部备注</h2>
+        <button id="closeOrderNoteBtn" class="ghost" type="button">关闭</button>
+      </div>
+      <form id="orderNoteForm" class="stack">
+        <p class="hint">订单 <strong id="orderNoteOrderNo"></strong></p>
+        <label class="field-group"><span>仅后台管理员可见</span>
+          <textarea id="orderNoteInput" class="input" rows="5" maxlength="1000" placeholder="填写内部跟进情况，清空后保存可移除备注"></textarea>
+        </label>
+        <div id="orderNoteMessage" aria-live="polite"></div>
+        <div class="actions"><button id="saveOrderNoteBtn" type="submit">保存备注</button></div>
+      </form>
+    </dialog>
+
     <dialog id="orderDialog" class="modal">
       <div class="modal-head">
         <h2 id="orderDialogTitle">订单详情</h2>
@@ -492,7 +507,7 @@
       </div>
     </template>
 
-    <script src="./app.js?v=120"></script>
-    <script src="./local-ui.js?v=120"></script>
+    <script src="./app.js?v=121"></script>
+    <script src="./local-ui.js?v=121"></script>
   </body>
 </html>

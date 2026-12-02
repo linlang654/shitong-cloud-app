@@ -5718,3 +5718,28 @@ code {
     max-height: calc(100vh - 8px);
   }
 }
+
+.order-note-column {
+  min-width: 9rem;
+}
+
+.order-note-button {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.order-note-button.has-note {
+  display: block;
+}
+
+.order-note-dialog {
+  width: min(100% - 24px, 520px);
+}
+
+.order-note-dialog textarea {
+  width: 100%;
+  resize: vertical;
+}
