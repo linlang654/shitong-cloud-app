@@ -88,7 +88,7 @@ test('multiple orders save independently without reloading or losing the filtere
   assert.equal(a.select.disabled, false);
   assert.match(a.select.innerHTML, /value="已入厂" selected/);
   assert.equal(a.cells['[data-order-overdue-age]'].textContent, '—');
-  assert.match(a.cells['[data-order-work-stage]'].textContent, /工厂洗护/);
+  assert.match(a.cells['[data-order-work-stage]'].textContent, /入厂后未出库/);
   assert.equal(orders.length, 2);
   assert.equal(run('orderManagementLoad.page'), 2);
   assert.equal(run('orderDashboardFilter'), 'overdue-8-plus');

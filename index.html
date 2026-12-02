@@ -6,11 +6,11 @@
     <meta name="theme-color" content="#f26a1b" />
     <title>事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="./styles.css?v=116" />
+    <link rel="stylesheet" href="./styles.css?v=117" />
     <script src="./vendor/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <link rel="stylesheet" href="./local-ui.css?v=116" />
-    <link rel="stylesheet" href="./floating-search.css?v=116" />
+    <link rel="stylesheet" href="./local-ui.css?v=117" />
+    <link rel="stylesheet" href="./floating-search.css?v=117" />
   </head>
   <body data-app-mode="admin">
     <header class="topbar">
@@ -117,26 +117,27 @@
               <button class="dashboard-card alert-card" type="button" data-dashboard-target="overdue">
                 <span>超时订单</span>
                 <strong id="dashOverdue">0</strong>
-                <small>超过 48 小时未更新且未送达</small>
+                <small>取件、录单、出库、送达超时</small>
               </button>
             </div>
             <section class="overdue-breakdown-panel" aria-labelledby="overdueBreakdownTitle">
               <div class="section-heading compact-heading">
-                <div><p class="eyebrow">历史积压</p><h3 id="overdueBreakdownTitle">按时长、环节和责任人处理</h3></div>
-                <p>点击卡片查看对应订单，优先处理时间最长的积压。</p>
+                <h3 id="overdueBreakdownTitle">分环节超时提醒</h3>
               </div>
               <div class="overdue-breakdown-grid">
-                <button type="button" class="overdue-breakdown-card" data-dashboard-target="overdue-2">
-                  <span>超时 2 天</span><strong id="dashOverdue2">0</strong><small id="dashOverdue2Stages">暂无积压</small>
+                <button type="button" class="overdue-breakdown-card" data-dashboard-target="overdue-pickup">
+                  <span>下单后 48 小时未取件</span><strong id="dashOverduePickup">0</strong><small>责任人 · 配送员</small>
                 </button>
-                <button type="button" class="overdue-breakdown-card warning" data-dashboard-target="overdue-3-5">
-                  <span>超时 3～4 天</span><strong id="dashOverdue3To5">0</strong><small id="dashOverdue3To5Stages">暂无积压</small>
+                <button type="button" class="overdue-breakdown-card warning" data-dashboard-target="overdue-record">
+                  <span>取件后 24 小时未录单</span><strong id="dashOverdueRecord">0</strong><small>责任人 · 工厂负责人（胖哥）</small>
                 </button>
-                <button type="button" class="overdue-breakdown-card danger" data-dashboard-target="overdue-5-plus">
-                  <span>超时 5 天及以上</span><strong id="dashOverdue5Plus">0</strong><small id="dashOverdue5PlusStages">暂无积压</small>
+                <button type="button" class="overdue-breakdown-card danger" data-dashboard-target="overdue-outbound">
+                  <span>入厂后 72 小时未出库</span><strong id="dashOverdueOutbound">0</strong><small>责任人 · 工厂负责人（胖哥）</small>
+                </button>
+                <button type="button" class="overdue-breakdown-card warning" data-dashboard-target="overdue-delivery">
+                  <span>出库后 48 小时未送达</span><strong id="dashOverdueDelivery">0</strong><small>责任人 · 配送员</small>
                 </button>
               </div>
-              <p class="hint overdue-responsibility-note">责任规则：取件卡点由配送员处理；入库、清洗与出库卡点由工厂负责人胖哥处理；配送卡点由配送员处理；异常由客服与胖哥共同处理。</p>
             </section>
             <div id="adminImportStatus" aria-live="polite"></div>
             <div id="adminRecentOrders"></div>
@@ -491,7 +492,7 @@
       </div>
     </template>
 
-    <script src="./app.js?v=116"></script>
-    <script src="./local-ui.js?v=116"></script>
+    <script src="./app.js?v=117"></script>
+    <script src="./local-ui.js?v=117"></script>
   </body>
 </html>

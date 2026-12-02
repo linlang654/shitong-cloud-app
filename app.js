@@ -19,7 +19,14 @@ const TEMP_SUPABASE_CONFIG = {
   url: "https://bjlimqtrkdokmjpdcraa.supabase.co",
   anonKey: "sb_publishable_ogvv4aULMe1_13Tla4y-ZQ_JLOdEoCt",
 };
-const OVERDUE_HOURS = 48;
+const HOUR_MS = 60 * 60 * 1000;
+const ORDER_OVERDUE_STAGES = {
+  "overdue-pickup": { label: "下单后未取件", responsible: "配送员", hours: 48, countId: "dashOverduePickup" },
+  "overdue-record": { label: "取件后未录单", responsible: "工厂负责人（胖哥）", hours: 24, countId: "dashOverdueRecord" },
+  "overdue-outbound": { label: "入厂后未出库", responsible: "工厂负责人（胖哥）", hours: 72, countId: "dashOverdueOutbound" },
+  "overdue-delivery": { label: "出库后未送达", responsible: "配送员", hours: 48, countId: "dashOverdueDelivery" },
+};
+const CLOSED_ORDER_STATUSES = ["已送达", "已退单", "已完结"];
 const RECENT_ORDER_LIMIT = 500;
 const ORDER_MANAGEMENT_PAGE_SIZE = 50;
 const LABEL_PAGE_SIZE = 50;
@@ -154,6 +161,7 @@ let recognitionRules = [];
 const imagePreviewMap = new Map();
 let orderManagementRows = [];
 let orderManagementLoad = null;
+let orderOverdueLoad = null;
 const orderStatusEditsBusy = new Set();
 let orderStatusStatsTimer;
 let orderDashboardFilter = "";
@@ -2161,7 +2169,8 @@ async function refreshAll({ reusePending = false } = {}) {
 }
 
 async function loadStats() {
-  const overdueBefore = new Date(Date.now() - OVERDUE_HOURS * 60 * 60 * 1000).toISOString();
+  const client = sb;
+  const userId = currentUser?.id;
   const allPendingPickupsQuery = Promise.all([
     sb.from("pickup_tasks").select("id", { count: "exact", head: true }).in("status", [...PICKUP_OPEN_STATUSES]),
     retryPickupSchemaAvailable
@@ -2178,8 +2187,9 @@ async function loadStats() {
     sb.from("return_tasks").select("id", { count: "exact", head: true }).eq("status", "待送回"),
     sb.from("orders").select("id", { count: "exact", head: true }).or(DASHBOARD_ORDER_EXCEPTION_MATCH),
     exceptionTicketsQuery,
-    sb.from("orders").select("id,order_status,updated_at").neq("order_status", "已送达").neq("order_status", "已退单").neq("order_status", "已完结").lt("updated_at", overdueBefore),
+    loadOrderOverdueSnapshot({ refresh: true }),
   ]);
+  if (sb !== client || currentUser?.id !== userId) return;
   const exceptionTotal = (exceptions.error ? 0 : exceptions.count || 0) + (exceptionTickets.error ? 0 : exceptionTickets.count || 0);
   const dashboardValues = [
     ["dashPickupToday", pickupToday],
@@ -2192,18 +2202,10 @@ async function loadStats() {
     if ($(targetId)) $(targetId).textContent = result.error ? "—" : String(result.count || 0);
   });
   updateExceptionBadge(exceptionTotal);
-  const overdueRows = overdue.error ? [] : overdue.data || [];
-  if ($("dashOverdue")) $("dashOverdue").textContent = overdue.error ? "—" : String(overdueRows.length);
-  const overdueBuckets = [
-    ["overdue-2", "dashOverdue2", "dashOverdue2Stages"],
-    ["overdue-3-5", "dashOverdue3To5", "dashOverdue3To5Stages"],
-    ["overdue-5-plus", "dashOverdue5Plus", "dashOverdue5PlusStages"],
-  ];
-  overdueBuckets.forEach(([bucket, countId, stageId]) => {
-    const rows = overdueRows.filter((order) => overdueBucket(order) === bucket);
-    if ($(countId)) $(countId).textContent = overdue.error ? "—" : String(rows.length);
-    if ($(stageId)) $(stageId).textContent = overdue.error ? "读取失败" : summarizeOverdueStages(rows);
-  });
+  if ($("dashOverdue")) $("dashOverdue").textContent = overdue.error ? "—" : String(overdue.orders.size);
+  for (const [key, stage] of Object.entries(ORDER_OVERDUE_STAGES)) {
+    if ($(stage.countId)) $(stage.countId).textContent = overdue.error ? "—" : String(overdue.counts[key]);
+  }
 }
 
 function ensurePdfLib() {
@@ -2621,69 +2623,131 @@ function inDateRange(order, startText, endText) {
   return true;
 }
 
-function isOverdueOrder(order) {
-  const updatedAt = Date.parse(order.updated_at || "");
-  if (!Number.isFinite(updatedAt) || ["已送达", "已退单", "已完结"].includes(order.order_status)) return false;
-  return updatedAt < Date.now() - OVERDUE_HOURS * 60 * 60 * 1000;
+function orderOverdueStages(order, now) {
+  if (CLOSED_ORDER_STATUSES.includes(order.order_status)) return [];
+  const started = new Map();
+  const record = (key, value) => {
+    if (Number.isFinite(value) && value <= now - ORDER_OVERDUE_STAGES[key].hours * HOUR_MS) {
+      started.set(key, Math.min(value, started.get(key) ?? value));
+    }
+  };
+  const events = new Map();
+  for (const log of order.status_logs || []) {
+    const at = Date.parse(log.created_at);
+    if (!Number.isFinite(at)) continue;
+    const key = log.item_id || "";
+    if (!events.has(key)) events.set(key, new Map());
+    const statuses = events.get(key);
+    statuses.set(log.status, Math.max(at, statuses.get(log.status) ?? -Infinity));
+  }
+  const orderEvent = (status) => events.get("")?.get(status) ?? -Infinity;
+  const pickupTask = relationOne(order.pickup_tasks);
+  const orderStartedAt = (parseDate(order.order_time) || parseDate(order.pay_time) || parseDate(order.created_at))?.getTime();
+  const items = order.order_items || [];
+  if (!items.length) {
+    const status = pickupTask.status || order.order_status;
+    if (UNPICKED_ITEM_STATUSES.has(status)) record("overdue-pickup", orderStartedAt);
+    if (status === "已取件") {
+      record("overdue-record", Number.isFinite(orderEvent("已取件")) ? orderEvent("已取件") : Date.parse(pickupTask.updated_at));
+    }
+  }
+  for (const item of items) {
+    const status = item.item_status;
+    if (status === "已送达" || item.wash_decision === WASH_DECISION_RETURN_CANCELLED || item.wash_decision === WASH_DECISION_RETURNED) continue;
+    if (UNPICKED_ITEM_STATUSES.has(status)) {
+      record("overdue-pickup", orderStartedAt);
+      continue;
+    }
+    const itemEvent = (value) => events.get(item.id)?.get(value) ?? -Infinity;
+    let inboundAt = Math.max(itemEvent("已入厂"), orderEvent("已入厂"));
+    let outboundAt = Math.max(itemEvent("已出库"), orderEvent("已出库"));
+    for (const scan of item.factory_scans || []) {
+      const at = Date.parse(scan.created_at);
+      if (!Number.isFinite(at)) continue;
+      if (scan.scan_type === "factory_in") inboundAt = Math.max(inboundAt, at);
+      if (scan.scan_type === "factory_out") outboundAt = Math.max(outboundAt, at);
+    }
+    const itemPickup = Math.max(itemEvent("已取件"), itemEvent("已补取"));
+    const pickedAt = Number.isFinite(itemPickup) ? itemPickup : orderEvent("已取件");
+    const recordedPickupAt = Number.isFinite(pickedAt) ? pickedAt : Date.parse(pickupTask.updated_at);
+    if (status === "已出库" || status === "配送中" || (status === "异常" && Number.isFinite(outboundAt) && outboundAt >= inboundAt && outboundAt >= pickedAt)) {
+      record("overdue-delivery", outboundAt);
+    } else if (status === "已入厂" || status === "清洗中" || ((status === "退洗" || status === "异常") && Number.isFinite(inboundAt) && inboundAt >= pickedAt)) {
+      record("overdue-outbound", inboundAt);
+    } else if (status === "已取件" || (["退洗", "异常"].includes(status) && Number.isFinite(pickedAt))) {
+      if (Number.isFinite(pickedAt) || pickupTask.status === "已取件") record("overdue-record", recordedPickupAt);
+    }
+  }
+  return [...started].map(([key, at]) => ({ key, hours: (now - at) / HOUR_MS }))
+    .sort((left, right) => right.hours - left.hours);
 }
 
-function overdueAgeHours(order) {
-  const updatedAt = Date.parse(order.updated_at || "");
-  return Number.isFinite(updatedAt) ? Math.max(0, (Date.now() - updatedAt) / (60 * 60 * 1000)) : 0;
+function loadOrderOverdueSnapshot({ refresh = false } = {}) {
+  const client = sb;
+  const userId = currentUser?.id;
+  const now = Date.now();
+  if (orderOverdueLoad?.client === client && orderOverdueLoad.userId === userId
+      && (orderOverdueLoad.pending || (!refresh && now - orderOverdueLoad.startedAt < 15000))) {
+    return orderOverdueLoad.promise;
+  }
+  const previousOrders = orderOverdueLoad?.client === client && orderOverdueLoad.userId === userId ? orderOverdueLoad.orders : null;
+  const load = { client, userId, startedAt: now, pending: true, orders: previousOrders };
+  orderOverdueLoad = load;
+  load.promise = (async () => {
+    const { data, error } = await loadRowsById(() =>
+      client.from("orders").select(
+        "id,order_time,pay_time,created_at,order_status,pickup_tasks(status,updated_at),status_logs(item_id,status,created_at),order_items(id,item_status,wash_decision,factory_scans(scan_type,created_at))",
+      )
+        .not("order_status", "in", "(" + CLOSED_ORDER_STATUSES.join(",") + ")")
+        .in("status_logs.status", ["已取件", "已补取", "已入厂", "已出库"]));
+    if (error) {
+      if (orderOverdueLoad === load) orderOverdueLoad = null;
+      return { error };
+    }
+    const orders = new Map();
+    const counts = Object.fromEntries(Object.keys(ORDER_OVERDUE_STAGES).map((key) => [key, 0]));
+    const checkedAt = Date.now();
+    for (const row of data) {
+      const stages = orderOverdueStages(row, checkedAt);
+      if (!stages.length) continue;
+      orders.set(row.id, stages);
+      for (const stage of stages) counts[stage.key] += 1;
+    }
+    load.orders = orders;
+    load.pending = false;
+    if (orderOverdueLoad === load && sb === client && currentUser?.id === userId) {
+      for (const select of $("orderRows")?.querySelectorAll?.("[data-order-status]") || []) {
+        const order = orderManagementRows.find((row) => row.id === select.dataset.orderStatus);
+        if (order) refreshOrderOverdueCells(select.closest("tr"), order);
+      }
+    }
+    return { orders, counts };
+  })();
+  return load.promise;
 }
 
-function overdueBucket(order) {
-  if (!isOverdueOrder(order)) return "";
-  const hours = overdueAgeHours(order);
-  if (hours < 72) return "overdue-2";
-  if (hours < 120) return "overdue-3-5";
-  return "overdue-5-plus";
-}
-
-function overdueStage(order) {
-  const status = text(order.order_status);
-  if (["待取件", "未找到"].includes(status)) return { label: "取件", responsible: "配送员" };
-  if (status === "已取件") return { label: "待入库", responsible: "工厂负责人胖哥" };
-  if (["已入厂", "清洗中"].includes(status)) return { label: "工厂洗护", responsible: "工厂负责人胖哥" };
-  if (status === "已出库") return { label: "出库交接", responsible: "工厂负责人胖哥" };
-  if (status === "配送中") return { label: "配送", responsible: "配送员" };
-  if (status === "异常") return { label: "异常处理", responsible: "客服＋胖哥" };
-  return { label: "后台确认", responsible: "后台人员" };
-}
-
-function summarizeOverdueStages(rows) {
-  if (!rows.length) return "暂无积压";
-  const counts = new Map();
-  rows.forEach((order) => {
-    const stage = overdueStage(order);
-    const key = `${stage.label}｜${stage.responsible}`;
-    counts.set(key, (counts.get(key) || 0) + 1);
+function overdueDetails(order, filter = orderDashboardFilter) {
+  if (CLOSED_ORDER_STATUSES.includes(order.order_status) || orderOverdueLoad?.client !== sb
+      || orderOverdueLoad?.userId !== currentUser?.id) return [];
+  const stages = orderOverdueLoad?.orders?.get(order.id) || [];
+  if (Object.hasOwn(ORDER_OVERDUE_STAGES, filter)) return stages.filter(({ key }) => key === filter);
+  return stages.filter(({ hours }) => {
+    const days = Math.floor(hours / 24);
+    if (filter === "overdue-2") return days === 2;
+    if (filter === "overdue-3-5") return days >= 3 && days < 5;
+    if (filter === "overdue-5-plus") return days >= 5;
+    if (filter === "overdue-8-plus") return days >= 8;
+    const exactDays = exactOverdueDays(filter);
+    return !exactDays || days === exactDays;
   });
-  return [...counts.entries()]
-    .sort((left, right) => right[1] - left[1])
-    .slice(0, 3)
-    .map(([key, count]) => {
-      const [label, responsible] = key.split("｜");
-      return `${label} ${count}（${responsible}）`;
-    })
-    .join(" · ");
-}
-
-function matchesOverdueDashboardFilter(order, filter = orderDashboardFilter) {
-  if (!filter) return true;
-  if (!isOverdueOrder(order)) return false;
-  if (filter === "overdue") return true;
-  const days = Math.floor(overdueAgeHours(order) / 24);
-  if (filter === "overdue-8-plus") return days >= 8;
-  const exactDays = exactOverdueDays(filter);
-  return exactDays ? days === exactDays : overdueBucket(order) === filter;
 }
 
 function exactOverdueDays(filter) {
-  return Number(/^overdue-day-([2-9]|[1-9][0-9]{1,5})$/.exec(filter)?.[1]) || 0;
+  return Number(/^overdue-day-([1-9][0-9]{0,5})$/.exec(filter)?.[1]) || 0;
 }
 
 function overdueFilterLabel(filter = orderDashboardFilter) {
+  if (Object.hasOwn(ORDER_OVERDUE_STAGES, filter)) return ORDER_OVERDUE_STAGES[filter].label;
   const labels = {
     overdue: "全部超时订单",
     "overdue-2": "超时 2 天",
@@ -2692,14 +2756,14 @@ function overdueFilterLabel(filter = orderDashboardFilter) {
     "overdue-8-plus": "超时 8 天及以上",
   };
   const days = exactOverdueDays(filter);
-  return days ? `超时 ${days} 天` : labels[filter] || "";
+  return days ? '超时 ' + days + ' 天' : labels[filter] || "";
 }
 
 function formatOverdueAge(order) {
-  if (!isOverdueOrder(order)) return "—";
-  const hours = Math.floor(overdueAgeHours(order));
-  const days = Math.floor(hours / 24);
-  return `${days} 天 ${hours % 24} 小时`;
+  const stage = overdueDetails(order)[0];
+  if (!stage) return "—";
+  const hours = Math.floor(stage.hours);
+  return Math.floor(hours / 24) + ' 天 ' + (hours % 24) + ' 小时';
 }
 
 async function loadOrderManagement() {
@@ -2741,7 +2805,7 @@ function renderOrderManagement() {
   pendingDashboardOrderStatus = null;
   const startDate = text($("orderStartDate")?.value);
   const endDate = text($("orderEndDate")?.value);
-  const overdueOptions = ["", "overdue", "overdue-2", "overdue-day-3", "overdue-day-4", "overdue-day-5",
+  const overdueOptions = ["", "overdue", ...Object.keys(ORDER_OVERDUE_STAGES), "overdue-day-1", "overdue-2", "overdue-day-3", "overdue-day-4", "overdue-day-5",
     "overdue-day-6", "overdue-day-7", "overdue-8-plus", "overdue-3-5", "overdue-5-plus"];
   const customDays = !overdueOptions.includes(orderDashboardFilter) ? exactOverdueDays(orderDashboardFilter) : 0;
   $("adminOrders").innerHTML = `
@@ -2756,12 +2820,12 @@ function renderOrderManagement() {
           <option value="return_wash" ${selectedStatus === "return_wash" ? "selected" : ""}>退洗（含部分退洗）</option>
           ${ORDER_STATUSES.map((status) => `<option value="${escapeHtml(status)}" ${status === selectedStatus ? "selected" : ""}>${escapeHtml(status)}</option>`).join("")}
         </select>
-        <select id="orderOverdueFilter" class="input" aria-label="超时天数">
-          ${overdueOptions.map((filter) => `<option value="${filter}" ${filter === orderDashboardFilter ? "selected" : ""}>${filter ? overdueFilterLabel(filter) : "超时天数（不限）"}</option>`).join("")}
+        <select id="orderOverdueFilter" class="input" aria-label="超时筛选">
+          ${overdueOptions.map((filter) => `<option value="${filter}" ${filter === orderDashboardFilter ? "selected" : ""}>${filter ? overdueFilterLabel(filter) : "超时筛选（不限）"}</option>`).join("")}
           <option value="custom" ${customDays ? "selected" : ""}>指定超时天数</option>
         </select>
         <input id="orderCustomOverdueDays" class="input order-overdue-days ${customDays ? "" : "hidden"}" type="number"
-          min="2" max="999999" step="1" value="${customDays || ""}" placeholder="输入天数" aria-label="指定超时天数（至少 2 天）" />
+          min="1" max="999999" step="1" value="${customDays || ""}" placeholder="输入天数" aria-label="指定超时天数（至少 1 天）" />
         <input id="orderStartDate" class="input" type="date" value="${escapeHtml(startDate)}" />
         <input id="orderEndDate" class="input" type="date" value="${escapeHtml(endDate)}" />
         <button id="clearOrderFiltersBtn" class="ghost" type="button">清空筛选</button>
@@ -2769,7 +2833,7 @@ function renderOrderManagement() {
       <p id="orderFilterSummary" class="hint" aria-live="polite"></p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>订单号</th><th>姓名</th><th>电话</th><th>宿舍</th><th>状态</th><th>积压时长</th><th>责任环节</th><th>付款时间</th><th>下单时间</th><th>物品数</th><th>操作</th></tr></thead>
+          <thead><tr><th>订单号</th><th>姓名</th><th>电话</th><th>宿舍</th><th>状态</th><th>积压时长</th><th>环节 / 责任人</th><th>付款时间</th><th>下单时间</th><th>物品数</th><th>操作</th></tr></thead>
           <tbody id="orderRows"></tbody>
         </table>
       </div>
@@ -2790,7 +2854,7 @@ function filteredOrderRows(rows, { keyword, selectedStatus, startDate, endDate }
     if (selectedStatus === "return_wash") {
       if (!(order.order_items || []).some((item) => washDecisionIsReturn(item) || item.item_status === "退洗")) return false;
     } else if (selectedStatus && !Object.hasOwn(DASHBOARD_ORDER_STATUSES, selectedStatus) && order.order_status !== selectedStatus) return false;
-    if (!matchesOverdueDashboardFilter(order)) return false;
+    if (orderDashboardFilter && !overdueDetails(order).length) return false;
     return inDateRange(order, startDate, endDate);
   });
 }
@@ -2807,7 +2871,7 @@ async function applyOrderFilters() {
     startDate: text($("orderStartDate")?.value),
     endDate: text($("orderEndDate")?.value),
   };
-  if (filters.selectedStatus === "return_wash" || Object.hasOwn(DASHBOARD_ORDER_STATUSES, filters.selectedStatus)) {
+  if (orderDashboardFilter || filters.selectedStatus === "return_wash" || Object.hasOwn(DASHBOARD_ORDER_STATUSES, filters.selectedStatus)) {
     return loadOrderManagementStagePage(load, filters, table, summary);
   }
   if (load.rowsBeforeStageFilter) {
@@ -2817,7 +2881,7 @@ async function applyOrderFilters() {
   if (load.remote) return loadOrderManagementPage(load, filters, table, summary);
   $("orderPagination")?.classList.add("hidden");
   if (load.status === "loading-recent") return;
-  const searchHistory = Boolean(filters.keyword || filters.selectedStatus || filters.startDate || filters.endDate || orderDashboardFilter);
+  const searchHistory = Boolean(filters.keyword || filters.selectedStatus || filters.startDate || filters.endDate);
 
   if (searchHistory && load.status !== "complete") {
     summary.textContent = "正在搜索全部订单…";
@@ -2842,13 +2906,12 @@ async function applyOrderFilters() {
   const rows = searchHistory ? filteredOrderRows(orderManagementRows, filters) : orderManagementRows.slice(0, RECENT_ORDER_LIMIT);
   table.innerHTML = renderOrderRows(rows);
   const scope = searchHistory ? "全部订单" : "最近订单";
-  const overdue = orderDashboardFilter ? `${overdueFilterLabel()}，` : "";
-  summary.textContent = `${scope}，${overdue}共 ${rows.length} 单。${orderFilterHelp()}`;
+  summary.textContent = `${scope}，共 ${rows.length} 单。${orderFilterHelp()}`;
 }
 
 function orderFilterHelp() {
   return orderDashboardFilter
-    ? "超时按距上次更新的时长计算，每满 24 小时算 1 天。"
+    ? "积压时长从该环节开始计，每满 24 小时算 1 天。"
     : "时间筛选优先按付款时间，付款时间为空时按下单时间。";
 }
 
@@ -2884,11 +2947,14 @@ async function loadOrderManagementStageRows(client, stage) {
       if (id) orderIds.add(id);
     }
   }
-  const ids = [...orderIds];
-  const columns = stage === "return_wash" ? ORDER_MANAGEMENT_SELECT.replace("item_status,", "item_status,wash_decision,") : ORDER_MANAGEMENT_SELECT;
+  return loadOrderManagementRowsByIds(client, [...orderIds], stage === "return_wash");
+}
+
+async function loadOrderManagementRowsByIds(client, ids, includeWashDecision = false) {
+  const columns = includeWashDecision ? ORDER_MANAGEMENT_SELECT.replace("item_status,", "item_status,wash_decision,") : ORDER_MANAGEMENT_SELECT;
   const rows = [];
   for (let offset = 0; offset < ids.length; offset += 100) {
-    const { data, error } = await find("orders", columns, (query) => query.in("id", ids.slice(offset, offset + 100)));
+    const { data, error } = await loadRowsById(() => client.from("orders").select(columns).in("id", ids.slice(offset, offset + 100)));
     if (error) throw error;
     rows.push(...data);
   }
@@ -2899,23 +2965,47 @@ async function loadOrderManagementStagePage(load, filters, table, summary) {
   clearTimeout(load.timer);
   const request = ++load.request;
   const stage = filters.selectedStatus;
-  const label = stage === "return_wash" ? "退洗订单（含部分退洗）" : DASHBOARD_ORDER_STATUSES[stage];
+  const overdueFilter = orderDashboardFilter;
+  const taskStage = stage === "return_wash" || Object.hasOwn(DASHBOARD_ORDER_STATUSES, stage);
+  const label = stage === "return_wash" ? "退洗订单（含部分退洗）" : DASHBOARD_ORDER_STATUSES[stage] || "全部订单";
   const isCurrent = () => isCurrentOrderManagementLoad(load) && request === load.request
-    && $("orderStatusFilter")?.value === stage;
+    && $("orderStatusFilter")?.value === stage && orderDashboardFilter === overdueFilter;
   const previous = $("orderPreviousPage");
   const next = $("orderNextPage");
   previous.disabled = next.disabled = true;
   table.replaceChildren();
-  summary.textContent = `正在查询${label}…`;
+  summary.textContent = overdueFilter ? "正在查询超时订单…" : "正在查询" + label + "…";
   try {
-    load.stageRows ||= new Map();
-    if (!load.stageRows.has(stage)) {
-      load.stageRows.set(stage, loadOrderManagementStageRows(load.client, stage).catch((error) => {
-        load.stageRows.delete(stage);
-        throw error;
-      }));
+    let source;
+    if (taskStage) {
+      load.stageRows ||= new Map();
+      if (!load.stageRows.has(stage)) {
+        load.stageRows.set(stage, loadOrderManagementStageRows(load.client, stage).catch((error) => {
+          load.stageRows.delete(stage);
+          throw error;
+        }));
+      }
+      source = load.stageRows.get(stage);
     }
-    const allRows = await load.stageRows.get(stage);
+    if (overdueFilter) {
+      const pending = loadOrderOverdueSnapshot();
+      if (!source) {
+        if (load.overdueSnapshot !== pending) {
+          load.overdueSnapshot = pending;
+          load.overdueRows = pending.then(({ orders, error }) => {
+            if (error) throw error;
+            return loadOrderManagementRowsByIds(load.client, [...orders.keys()]);
+          });
+        }
+        source = load.overdueRows;
+      } else {
+        source = Promise.all([source, pending]).then(([rows, { error }]) => {
+          if (error) throw error;
+          return rows;
+        });
+      }
+    }
+    const allRows = await source;
     if (!isCurrent()) return;
     const rows = filteredOrderRows(allRows, filters);
     load.total = rows.length;
@@ -2952,7 +3042,7 @@ async function loadOrderManagementPage(load, filters, table, summary) {
       p_status: filters.selectedStatus,
       p_start_date: filters.startDate || null,
       p_end_date: filters.endDate || null,
-      p_overdue: orderDashboardFilter,
+      p_overdue: "",
       p_offset: load.page * ORDER_MANAGEMENT_PAGE_SIZE,
     });
     if (!isCurrentOrderManagementLoad(load) || request !== load.request) return;
@@ -2996,8 +3086,35 @@ function renderOrderStatusOptions(status) {
 }
 
 function orderWorkStageLabel(order) {
-  const stage = overdueStage(order);
-  return `${stage.label}｜${stage.responsible}`;
+  const overdue = overdueDetails(order);
+  if (overdue.length) {
+    return overdue.map(({ key }) => {
+      const { label, responsible } = ORDER_OVERDUE_STAGES[key];
+      return label + "｜" + responsible;
+    }).join("；");
+  }
+  const status = order.order_status;
+  if (CLOSED_ORDER_STATUSES.includes(status)) return "—";
+  const stage = {
+    "待取件": "overdue-pickup",
+    "待补取": "overdue-pickup",
+    "未找到": "overdue-pickup",
+    "已取件": "overdue-record",
+    "已入厂": "overdue-outbound",
+    "清洗中": "overdue-outbound",
+    "已出库": "overdue-delivery",
+    "配送中": "overdue-delivery",
+  }[status];
+  if (stage) {
+    const { label, responsible } = ORDER_OVERDUE_STAGES[stage];
+    return label + "｜" + responsible;
+  }
+  return status === "异常" ? "异常处理｜客服＋胖哥" : "—";
+}
+
+function refreshOrderOverdueCells(row, order) {
+  row.querySelector("[data-order-overdue-age]").textContent = formatOverdueAge(order);
+  row.querySelector("[data-order-work-stage]").textContent = orderWorkStageLabel(order);
 }
 
 function renderOrderRows(rows) {
@@ -3031,7 +3148,7 @@ function bindOrderManagementFilters() {
   };
   on("orderSearch", "input", () => {
     const load = orderManagementLoad;
-    if (!load.remote) return applyFirstPage();
+    if (!load.remote && !orderDashboardFilter) return applyFirstPage();
     load.request += 1;
     $("orderPreviousPage").disabled = $("orderNextPage").disabled = true;
     clearTimeout(load.timer);
@@ -3152,13 +3269,14 @@ async function updateOrderStatus(orderId, status, select) {
   if (sb !== client || currentUser?.id !== userId) return;
   const cachedOrder = orderManagementRows.find((row) => row.id === orderId);
   const currentOrder = Object.assign(cachedOrder || order, savedOrder);
+  orderOverdueLoad?.orders?.delete(orderId);
+  if (orderOverdueLoad) orderOverdueLoad = null;
+  orderManagementLoad?.stageRows?.clear();
   const currentSelect = $("orderRows")?.querySelector(`[data-order-status="${CSS.escape(orderId)}"]`);
   if (currentSelect) {
     currentSelect.innerHTML = renderOrderStatusOptions(currentOrder.order_status);
     currentSelect.disabled = orderStatusIsLocked(currentOrder.order_status);
-    const row = currentSelect.closest("tr");
-    row.querySelector("[data-order-overdue-age]").textContent = formatOverdueAge(currentOrder);
-    row.querySelector("[data-order-work-stage]").textContent = orderWorkStageLabel(currentOrder);
+    refreshOrderOverdueCells(currentSelect.closest("tr"), currentOrder);
     const changedByFlow = savedOrder && currentOrder.order_status !== status;
     const feedback = failure ? "请核对状态" : changedByFlow ? "已同步" : "已保存";
     const detail = failure || (changedByFlow ? `系统汇总状态为「${currentOrder.order_status}」。` : "");
@@ -9543,7 +9661,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=116", { updateViaCache: "none" })
+    .register("./sw.js?v=117", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
