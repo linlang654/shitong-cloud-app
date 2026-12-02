@@ -4239,9 +4239,10 @@ async function copyExceptionCustomerMessage(button) {
     .replace(/[，,。；;！!]+$/g, "")
     .replace(/^有/, "")
     .trim();
+  const confirmation = "麻烦确认一下能否接受可能的清洗效果，以及是否同意清洗，谢谢！";
   const content = ticket.ticket_type === "原有破损"
-    ? `${greeting}你的物品${riskDescription ? `有${riskDescription}的情况，清洗后${riskDescription}可能会加重，` : "有原有破损，清洗后可能会加重，"}麻烦确认一下是否要继续清洗，谢谢！`
-    : `${greeting}你的物品${originalDescription ? `有${originalDescription}的情况，` : `出现${ticket.ticket_type}的情况，`}麻烦确认一下是否继续清洗，谢谢！`;
+    ? `${greeting}你的物品${riskDescription ? `有${riskDescription}的情况，清洗后${riskDescription}可能会加重，` : "有原有破损，清洗后可能会加重，"}${confirmation}`
+    : `${greeting}你的物品${originalDescription ? `有${originalDescription}的情况，` : `出现${ticket.ticket_type}的情况，`}${confirmation}`;
   const feedback = button.parentElement.querySelector("[data-exception-copy-status]");
   try {
     await copyText(content);
@@ -9661,7 +9662,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=117", { updateViaCache: "none" })
+    .register("./sw.js?v=119", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
