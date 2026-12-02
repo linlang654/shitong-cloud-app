@@ -7,10 +7,10 @@
     <title>工厂扫码台 - 事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/remixicon@4.6.0/fonts/remixicon.css" />
-    <link rel="stylesheet" href="./styles.css?v=119" />
+    <link rel="stylesheet" href="./styles.css?v=120" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <link rel="stylesheet" href="./local-ui.css?v=119" />
-    <link rel="stylesheet" href="./mobile-ui.css?v=119" />
+    <link rel="stylesheet" href="./local-ui.css?v=120" />
+    <link rel="stylesheet" href="./mobile-ui.css?v=120" />
   </head>
   <body data-app-mode="factory" class="role-page factory-page">
     <header class="topbar">
@@ -38,6 +38,14 @@
       </section>
 
       <section class="workspace hidden" data-auth-only>
+        <section class="panel work-overdue-panel" id="factoryOverdue" aria-labelledby="factoryOverdueTitle">
+          <h2 id="factoryOverdueTitle">超时待办</h2>
+          <div class="work-overdue-grid">
+            <button class="ghost" type="button" data-work-overdue="overdue-record" aria-pressed="false"><span>未录单</span><strong>—</strong></button>
+            <button class="ghost" type="button" data-work-overdue="overdue-outbound" aria-pressed="false"><span>未出库</span><strong>—</strong></button>
+          </div>
+          <p class="work-overdue-status" role="status"></p>
+        </section>
         <div class="factory-feedback-entry-bar">
           <button id="factoryExceptionBtn" class="ghost" type="button"><i class="ri-message-2-line" aria-hidden="true"></i> 异常工单 <span id="factoryExceptionWorkCount" class="factory-work-count hidden" aria-live="polite"></span><span id="factoryExceptionFeedbackCount" class="factory-feedback-count hidden" aria-live="polite"></span></button>
           <span class="hint">处理后台发来的问题，查看客服反馈</span>
@@ -281,8 +289,8 @@
       <div id="orderDialogBody" class="stack"></div>
     </dialog>
 
-    <script src="./app.js?v=119"></script>
-    <script src="./local-ui.js?v=119"></script>
-    <script src="./mobile-ui.js?v=119"></script>
+    <script src="./app.js?v=120"></script>
+    <script src="./local-ui.js?v=120"></script>
+    <script src="./mobile-ui.js?v=120"></script>
   </body>
 </html>

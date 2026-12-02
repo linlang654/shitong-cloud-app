@@ -136,6 +136,10 @@ let factoryScanBatchSchemaAvailable = null;
 let factoryItemRows = [];
 let factoryItemTotalCount = 0;
 let factoryPendingView = "";
+let factoryOverdueFilter = "";
+let factoryOverdueExtraRows = [];
+let factoryOverdueReadFailed = false;
+let factoryItemLoadVersion = 0;
 let factoryReturnWork = null;
 let factoryOrderSearchRows = [];
 let factoryOrderSearchBusy = false;
@@ -175,6 +179,9 @@ const DASHBOARD_ORDER_STATUSES = {
 };
 const DASHBOARD_ORDER_EXCEPTION_MATCH = "exception_note.neq.,school.eq.学校未识别,campus.eq.校区未识别,building.eq.楼栋未识别,order_status.eq.异常,order_status.eq.未找到";
 let courierDashboardFilter = "";
+let courierOverdueFilter = "";
+let courierOverdueReadFailed = false;
+let courierOverdueReady = false;
 let factoryDashboardFilter = "";
 let courierPickupTaskRows = [];
 let courierRetryTaskRows = [];
@@ -2631,12 +2638,12 @@ function inDateRange(order, startText, endText) {
   return true;
 }
 
-function orderOverdueStages(order, now) {
+function orderOverdueEntries(order, now) {
   if (CLOSED_ORDER_STATUSES.includes(order.order_status)) return [];
-  const started = new Map();
-  const record = (key, value) => {
+  const entries = [];
+  const record = (key, value, itemId = null) => {
     if (Number.isFinite(value) && value <= now - ORDER_OVERDUE_STAGES[key].hours * HOUR_MS) {
-      started.set(key, Math.min(value, started.get(key) ?? value));
+      entries.push({ key, hours: (now - value) / HOUR_MS, itemId });
     }
   };
   const events = new Map();
@@ -2663,7 +2670,7 @@ function orderOverdueStages(order, now) {
     const status = item.item_status;
     if (status === "已送达" || item.wash_decision === WASH_DECISION_RETURN_CANCELLED || item.wash_decision === WASH_DECISION_RETURNED) continue;
     if (UNPICKED_ITEM_STATUSES.has(status)) {
-      record("overdue-pickup", orderStartedAt);
+      record("overdue-pickup", orderStartedAt, item.id);
       continue;
     }
     const itemEvent = (value) => events.get(item.id)?.get(value) ?? -Infinity;
@@ -2679,15 +2686,55 @@ function orderOverdueStages(order, now) {
     const pickedAt = Number.isFinite(itemPickup) ? itemPickup : orderEvent("已取件");
     const recordedPickupAt = Number.isFinite(pickedAt) ? pickedAt : Date.parse(pickupTask.updated_at);
     if (status === "已出库" || status === "配送中" || (status === "异常" && Number.isFinite(outboundAt) && outboundAt >= inboundAt && outboundAt >= pickedAt)) {
-      record("overdue-delivery", outboundAt);
+      record("overdue-delivery", outboundAt, item.id);
     } else if (status === "已入厂" || status === "清洗中" || ((status === "退洗" || status === "异常") && Number.isFinite(inboundAt) && inboundAt >= pickedAt)) {
-      record("overdue-outbound", inboundAt);
+      record("overdue-outbound", inboundAt, item.id);
     } else if (status === "已取件" || (["退洗", "异常"].includes(status) && Number.isFinite(pickedAt))) {
-      if (Number.isFinite(pickedAt) || pickupTask.status === "已取件") record("overdue-record", recordedPickupAt);
+      if (Number.isFinite(pickedAt) || pickupTask.status === "已取件") record("overdue-record", recordedPickupAt, item.id);
     }
   }
-  return [...started].map(([key, at]) => ({ key, hours: (now - at) / HOUR_MS }))
-    .sort((left, right) => right.hours - left.hours);
+  return entries;
+}
+
+function orderOverdueStages(order, now, entries = orderOverdueEntries(order, now)) {
+  const longest = new Map();
+  for (const { key, hours } of entries) {
+    longest.set(key, Math.max(hours, longest.get(key) ?? 0));
+  }
+  return [...longest].map(([key, hours]) => ({ key, hours })).sort((left, right) => right.hours - left.hours);
+}
+
+function workOverdueItem(itemId, key) {
+  if (orderOverdueLoad?.client !== sb || orderOverdueLoad?.userId !== currentUser?.id) return null;
+  const entry = orderOverdueLoad?.items?.get(itemId);
+  return entry?.key === key ? entry : null;
+}
+
+const WORK_OVERDUE_LABELS = {
+  "overdue-pickup": ["超时未取件", "下单"],
+  "overdue-record": ["超时未录单", "已取件"],
+  "overdue-outbound": ["超时未出库", "已入厂"],
+  "overdue-delivery": ["超时未送达", "已出库"],
+};
+
+function workOverdueBadge(entry) {
+  if (!entry) return "";
+  const [label, since] = WORK_OVERDUE_LABELS[entry.key];
+  const hours = Math.floor(entry.hours);
+  return `<span class="work-overdue-badge">${label} · ${since} ${Math.floor(hours / 24)} 天 ${hours % 24} 小时</span>`;
+}
+
+function renderWorkOverdueButtons(role, counts, selected, error, pending = false) {
+  const target = $(role + "Overdue");
+  if (!target) return;
+  for (const button of target.querySelectorAll("[data-work-overdue]")) {
+    const key = button.dataset.workOverdue;
+    const count = counts[key] || 0;
+    button.querySelector("strong").textContent = error || pending ? "—" : count + (role === "factory" ? " 件" : " 单");
+    button.setAttribute("aria-pressed", String(key === selected));
+    button.classList.toggle("has-overdue", !error && !pending && count > 0);
+  }
+  target.querySelector(".work-overdue-status").textContent = error ? "超时提醒读取失败，请刷新。" : "";
 }
 
 function loadOrderOverdueSnapshot({ refresh = false } = {}) {
@@ -2699,7 +2746,7 @@ function loadOrderOverdueSnapshot({ refresh = false } = {}) {
     return orderOverdueLoad.promise;
   }
   const previousOrders = orderOverdueLoad?.client === client && orderOverdueLoad.userId === userId ? orderOverdueLoad.orders : null;
-  const load = { client, userId, startedAt: now, pending: true, orders: previousOrders };
+  const load = { client, userId, startedAt: now, pending: true, orders: previousOrders, items: previousOrders ? orderOverdueLoad.items : null };
   orderOverdueLoad = load;
   load.promise = (async () => {
     const { data, error } = await loadRowsById(() =>
@@ -2713,15 +2760,21 @@ function loadOrderOverdueSnapshot({ refresh = false } = {}) {
       return { error };
     }
     const orders = new Map();
+    const items = new Map();
     const counts = Object.fromEntries(Object.keys(ORDER_OVERDUE_STAGES).map((key) => [key, 0]));
     const checkedAt = Date.now();
     for (const row of data) {
-      const stages = orderOverdueStages(row, checkedAt);
+      const entries = orderOverdueEntries(row, checkedAt);
+      const stages = orderOverdueStages(row, checkedAt, entries);
+      for (const entry of entries) {
+        if (entry.itemId) items.set(entry.itemId, entry);
+      }
       if (!stages.length) continue;
       orders.set(row.id, stages);
       for (const stage of stages) counts[stage.key] += 1;
     }
     load.orders = orders;
+    load.items = items;
     load.pending = false;
     if (orderOverdueLoad === load && sb === client && currentUser?.id === userId) {
       for (const select of $("orderRows")?.querySelectorAll?.("[data-order-status]") || []) {
@@ -2729,7 +2782,7 @@ function loadOrderOverdueSnapshot({ refresh = false } = {}) {
         if (order) refreshOrderOverdueCells(select.closest("tr"), order);
       }
     }
-    return { orders, counts };
+    return { orders, items, counts };
   })();
   return load.promise;
 }
@@ -4247,7 +4300,7 @@ async function copyExceptionCustomerMessage(button) {
     .replace(/[，,。；;！!]+$/g, "")
     .replace(/^有/, "")
     .trim();
-  const confirmation = "麻烦确认一下能否接受可能的清洗效果，以及是否同意清洗，谢谢！";
+  const confirmation = "麻烦确认一下是否同意清洗，谢谢！";
   const content = ticket.ticket_type === "原有破损"
     ? `${greeting}你的物品${riskDescription ? `有${riskDescription}的情况，清洗后${riskDescription}可能会加重，` : "有原有破损，清洗后可能会加重，"}${confirmation}`
     : `${greeting}你的物品${originalDescription ? `有${originalDescription}的情况，` : `出现${ticket.ticket_type}的情况，`}${confirmation}`;
@@ -6285,6 +6338,7 @@ function selectedCourierPickupDate() {
 
 function resetCourierPickupDate() {
   courierDashboardFilter = "";
+  courierOverdueFilter = "";
   courierActivePickupAreaKey = "";
   const input = $("courierPickupDate");
   if (input) input.value = "";
@@ -6345,6 +6399,14 @@ async function readCourierTasks(client, userId, retryReady) {
   const read = (table, fields, status, dateColumn) =>
     loadRowsById(() => courierTaskQuery(client, table, fields, status, dateColumn, history, date));
   const returnItemFields = COURIER_ITEM_FIELDS + ",wash_decision,orders(" + COURIER_ORDER_FIELDS + ")";
+  if ($("courierOverdue") && (!history || !courierOverdueReady)) {
+    loadOrderOverdueSnapshot({ refresh: !history }).then(({ error }) => {
+      if (!isCurrent()) return;
+      courierOverdueReadFailed = Boolean(error);
+      courierOverdueReady = true;
+      if (courierTaskScope?.client === client && courierTaskScope.userId === userId) renderCourierRouteTasks();
+    });
+  }
   const [pickup, retries, returns] = await Promise.all([
     read("pickup_tasks", "id,status,pickup_date,updated_at,orders(" + COURIER_ORDER_FIELDS + ",order_items(" + COURIER_ITEM_FIELDS + "))",
       "status.in.(待取件,未找到)", "pickup_date"),
@@ -6420,6 +6482,7 @@ function renderPickupCard(record, processed = false) {
   const processedClass = task.status === "已取件" ? "done" : task.status === "异常" || task.status === "未找到" ? "alert" : "";
   return `<article class="task-card pickup-task-card courier-route-card courier-pickup-card ${processedClass}" data-pickup-card="${escapeHtml(task.id)}" data-route-task-card="pickup-${escapeHtml(task.id)}" ${isBusy ? 'aria-busy="true"' : ""}>
     <div class="card-head"><h3>${escapeHtml(order.customer_name)} · ${escapeHtml(order.phone)}</h3><span>${escapeHtml(isBusy ? "提交中…" : task.status)}</span></div>
+    ${processed ? "" : workOverdueBadge(courierPickupOverdue(record))}
     <p class="pickup-card-route">${isRetry ? `<b class="pickup-retry-tag">补取第 ${escapeHtml(task.attempt_no || 1)} 次</b>　${escapeHtml(task.pickup_date || "")}` : `本单 ${items.length} 件`}</p>
     <div class="courier-card-address courier-pickup-address"><span>取件地址</span><p>${escapeHtml(order.address || "未填写完整地址")}</p></div>
     <ul class="courier-item-list pickup-label-list">${items.map((item) => `<li><strong>${escapeHtml(displayWashLabelBarcode(item.barcode, "无条码"))}</strong><span>${escapeHtml(item.spec || item.product_name || "物品未填写")}</span><em>${escapeHtml(item.item_status || task.status)}</em></li>`).join("") || "<li><span>该订单尚未生成水洗标</span></li>"}</ul>
@@ -6502,8 +6565,23 @@ function courierPickupRecordFinishedOnDate(record, dateText) {
   return record.task?.pickup_date === dateText || courierLocalDate(record.task?.updated_at) === dateText;
 }
 
-function filteredCourierPickupRecords(tasks = courierPickupTaskRows, retryTasks = courierRetryTaskRows) {
+function courierPickupOverdue({ order, items, task, isRetry }) {
+  if (!courierPickupRecordOpen({ task, isRetry }) || !courierPickupRecordDue({ task })) return null;
+  if (!items.length) return overdueDetails(order, "overdue-pickup")[0];
+  return items.reduce((longest, item) => {
+    if (!isRetry && !PICKUP_OPEN_STATUSES.has(text(item.item_status))) return longest;
+    const entry = workOverdueItem(item.id, "overdue-pickup");
+    return entry && (!longest || entry.hours > longest.hours) ? entry : longest;
+  }, null);
+}
+
+function courierDeliveryOverdue(record) {
+  return courierReturnRecordFinished(record) ? null : workOverdueItem(record.item.id, "overdue-delivery");
+}
+
+function filteredCourierPickupRecords(tasks = courierPickupTaskRows, retryTasks = courierRetryTaskRows, search = true) {
   const normalRecords = tasks.filter((task) => {
+    if (!search) return true;
     const order = task.orders || {};
     const items = sortedOrderItems(order);
     return matchSearch(`${order.customer_name} ${order.phone} ${order.school} ${order.campus} ${orderCampusName(order)} ${order.building} ${order.address} ${order.order_no} ${items.map((item) => `${item.barcode} ${item.product_name} ${item.spec}`).join(" ")}`);
@@ -6512,12 +6590,13 @@ function filteredCourierPickupRecords(tasks = courierPickupTaskRows, retryTasks 
     const item = relationOne(task.order_items);
     const order = relationOne(item.orders);
     return { task, order, item, items: [item], isRetry: true };
-  }).filter(({ task, item, order }) => matchSearch(`${task.reason || ""} ${item.barcode || ""} ${item.product_name || ""} ${item.spec || ""} ${order.order_no || ""} ${order.customer_name || ""} ${order.phone || ""} ${order.school || ""} ${orderCampusName(order)} ${order.building || ""} ${order.address || ""}`));
+  }).filter(({ task, item, order }) => !search || matchSearch(`${task.reason || ""} ${item.barcode || ""} ${item.product_name || ""} ${item.spec || ""} ${order.order_no || ""} ${order.customer_name || ""} ${order.phone || ""} ${order.school || ""} ${orderCampusName(order)} ${order.building || ""} ${order.address || ""}`));
   return normalRecords.concat(retryRecords).sort(comparePickupRecords);
 }
 
-function filteredCourierReturnRecords(tasks = courierReturnTaskRows) {
+function filteredCourierReturnRecords(tasks = courierReturnTaskRows, search = true) {
   return tasks.filter((task) => {
+    if (!search) return true;
     const item = task.order_items || {};
     const order = item.orders || {};
     return matchSearch(`${item.barcode} ${item.spec} ${item.product_name} ${order.order_no} ${order.customer_name} ${order.phone} ${order.school} ${order.campus} ${orderCampusName(order)} ${order.building} ${order.address}`);
@@ -6536,8 +6615,8 @@ function buildCourierRouteAreas(pickupRecords = [], returnGroups = []) {
   returnGroups.forEach((group) => ensureArea(group.order).returns.push(group));
   return [...areas.values()]
     .map((area) => {
-      area.pickups.sort(comparePickupRecords);
-      area.returns.sort((left, right) => compareOrderRoute(left.order, right.order)
+      area.pickups.sort((left, right) => Number(Boolean(courierPickupOverdue(right))) - Number(Boolean(courierPickupOverdue(left))) || comparePickupRecords(left, right));
+      area.returns.sort((left, right) => Number(right.records.some(courierDeliveryOverdue)) - Number(left.records.some(courierDeliveryOverdue)) || compareOrderRoute(left.order, right.order)
         || compareNaturalText(firstOrderBarcode({ order_items: left.records.map(({ item }) => item) }), firstOrderBarcode({ order_items: right.records.map(({ item }) => item) }))
         || compareNaturalText(left.order?.customer_name, right.order?.customer_name));
       return area;
@@ -6620,11 +6699,13 @@ function renderCourierReturnCard(group, processed = false) {
     <div class="card-head"><h3>${escapeHtml(order.customer_name)} · ${escapeHtml(order.phone)}</h3><span>${escapeHtml(groupBusy ? "提交中…" : cardStatus)}</span></div>
     <p class="courier-card-summary">本单 ${records.length} 件｜订单号：${escapeHtml(order.order_no || "")}</p>
     <div class="courier-card-address courier-return-address"><span>送达地址</span><p>${escapeHtml(order.address || "未填写完整地址")}</p></div>
-    <ul class="courier-item-list courier-return-item-list">${records.map(({ task, item }) => {
+    <ul class="courier-item-list courier-return-item-list">${records.map((record) => {
+      const { task, item } = record;
       const itemBusy = courierReturnBusyTaskId === task.id;
       const finished = COURIER_RETURN_FINISHED_STATUSES.has(task.status);
       return `<li class="courier-return-item ${task.status === "已送达" ? "done" : task.status === "异常" ? "alert" : ""}">
         <div class="courier-return-item-main"><strong>${escapeHtml(displayWashLabelBarcode(item.barcode, "无条码"))}</strong><span>${washDecisionIsReturn(item) ? '<b class="wash-return-tag">退洗</b>' : ""}${escapeHtml(item.spec || item.product_name || "物品未填写")}</span><em>${escapeHtml(itemBusy ? "提交中…" : task.status || "待送回")}</em></div>
+        ${workOverdueBadge(courierDeliveryOverdue(record))}
         ${finished ? "" : `<div class="courier-return-item-actions"><button class="ghost danger" type="button" data-report-return-exception="${escapeHtml(task.id)}" data-item="${escapeHtml(item.id)}" data-order="${escapeHtml(order.id)}" ${itemBusy || groupBusy ? "disabled" : ""}>此件异常</button></div>`}
       </li>`;
     }).join("")}</ul>
@@ -6713,9 +6794,29 @@ function renderCourierRouteTasks() {
       if (!availableKeys.has(key)) clearCourierReturnProof(key);
     });
   }
-  const pendingAreas = buildCourierRouteAreas(pendingPickups, pendingReturns);
+  if ($("courierOverdue")) {
+    const pickupTimeouts = filteredCourierPickupRecords(courierPickupTaskRows, courierRetryTaskRows, false).filter(courierPickupOverdue);
+    const deliveryTimeouts = filteredCourierReturnRecords(courierReturnTaskRows, false).filter(courierDeliveryOverdue);
+    renderWorkOverdueButtons("courier", {
+      "overdue-pickup": new Set(pickupTimeouts.map(({ order }) => order.id)).size,
+      "overdue-delivery": new Set(deliveryTimeouts.map(({ order }) => order.id)).size,
+    }, courierOverdueFilter, courierOverdueReadFailed || courierTaskLoadErrors.length > 0, !courierOverdueReady);
+  }
+  const pickupOnly = courierOverdueFilter === "overdue-pickup";
+  const deliveryOnly = courierOverdueFilter === "overdue-delivery";
+  const visiblePickups = pickupOnly ? pendingPickups.filter(courierPickupOverdue) : deliveryOnly ? [] : pendingPickups;
+  const visibleReturns = deliveryOnly ? pendingReturns.filter((group) => group.records.some(courierDeliveryOverdue)) : pickupOnly ? [] : pendingReturns;
+  const pendingAreas = buildCourierRouteAreas(visiblePickups, visibleReturns);
   const processedAreas = buildCourierRouteAreas(processedPickups, processedReturns);
   const activeArea = ensureCourierActivePickupArea(pendingAreas);
+  target.closest?.(".workspace")?.classList.toggle("is-overdue-filtered", Boolean(courierOverdueFilter));
+  if (courierOverdueFilter) {
+    target.innerHTML = loadWarning + (pendingAreas.length
+      ? `<div class="courier-route-list">${renderCourierRouteTree(pendingAreas)}</div>`
+      : `<p class="hint">${courierOverdueReadFailed ? "超时提醒读取失败，请刷新任务。" : !courierOverdueReady ? "正在读取超时任务…" : "没有符合条件的超时任务。"}</p>`);
+    courierPickupScrollToNext = false;
+    return;
+  }
   const hasAnyTask = pendingPickups.length || futurePickups.length || processedPickups.length || pendingReturns.length || processedReturns.length;
   if (!hasAnyTask) {
     target.innerHTML = loadWarning || historyHint || `<p class="hint">当前没有未完成取件或送回任务${selectedDate ? `，${escapeHtml(selectedDate)} 也没有处理记录` : ""}。</p>`;
@@ -7016,13 +7117,25 @@ async function confirmCourierReturnOrder(groupKey) {
 }
 
 function renderFactoryPendingItems() {
+  const workRows = factoryItemRows.concat(factoryOverdueExtraRows);
+  const overdueCounts = { "overdue-record": 0, "overdue-outbound": 0 };
+  for (const item of workRows) {
+    for (const key of Object.keys(overdueCounts)) {
+      if (workOverdueItem(item.id, key)) overdueCounts[key] += 1;
+    }
+  }
+  renderWorkOverdueButtons("factory", overdueCounts, factoryOverdueFilter, factoryOverdueReadFailed);
   const pendingIn = factoryItemRows.filter((item) => item.item_status === "已取件").length;
   const pendingOut = factoryItemRows.filter(factoryItemNeedsOutbound).length;
-  const rows = factoryItemRows.filter((item) => {
+  const rows = workRows.filter((item) => {
+    if (factoryOverdueFilter) return workOverdueItem(item.id, factoryOverdueFilter);
     if (factoryPendingView === "pending-in") return item.item_status === "已取件";
     if (factoryPendingView === "pending-out") return factoryItemNeedsOutbound(item);
     return false;
   });
+  const overdueKey = factoryPendingView === "pending-in" ? "overdue-record" : "overdue-outbound";
+  rows.sort((left, right) => (workOverdueItem(right.id, overdueKey)?.hours || 0) - (workOverdueItem(left.id, overdueKey)?.hours || 0));
+  $("factoryPendingPanel")?.classList.toggle("is-overdue-filtered", Boolean(factoryOverdueFilter));
   const showingReturns = factoryPendingView === "pending-wash-return";
   $("factoryPendingWashReturnSearchLabel")?.classList.toggle("hidden", !showingReturns);
   document.querySelectorAll("[data-factory-pending-view]").forEach((button) => {
@@ -7040,24 +7153,30 @@ function renderFactoryPendingItems() {
   if (showingReturns) return renderFactoryReturnWork();
   if ($("factoryPendingOverviewHint")) {
     const loadedNote = factoryItemTotalCount > factoryItemRows.length ? `，当前加载最近 ${factoryItemRows.length} 件` : "";
-    $("factoryPendingOverviewHint").textContent = factoryPendingView
+    $("factoryPendingOverviewHint").textContent = factoryOverdueFilter
+      ? WORK_OVERDUE_LABELS[factoryOverdueFilter][0] + " · " + rows.length + " 件"
+      : factoryPendingView
       ? `${factoryPendingView === "pending-in" ? "待入库" : "待出库"}共 ${rows.length} 件${loadedNote}`
       : "选择待办类型查看明细。";
   }
   if (!$("factoryItemList")) return;
   $("factoryItemList").innerHTML = rows.map((item) => {
     const order = Array.isArray(item.orders) ? item.orders[0] || {} : item.orders || {};
+    const overdue = workOverdueItem(item.id, overdueKey);
+    const mode = overdueKey === "overdue-record" ? "factory_in" : "factory_out";
+    const canScan = overdue && item.barcode && !pendingWashLabelPrefix(item.barcode);
     const supplement = washSupplementAmount(item);
     const decisionTag = item.wash_decision && item.wash_decision !== WASH_DECISION_NORMAL
       ? `<p class="factory-wash-decision ${escapeHtml(item.wash_decision)}">${escapeHtml(washDecisionLabel(item))}${supplement > 0 ? ` · ¥${escapeHtml(supplement)}` : ""}</p>`
       : "";
-    return `<article class="task-card compact"><div class="card-head"><h3>${escapeHtml(displayWashLabelBarcode(item.barcode))}</h3><span>${escapeHtml(item.item_status)}</span></div><p>${escapeHtml(order.customer_name || "")} · ${escapeHtml(order.phone || "")}</p><p>${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</p><p>${escapeHtml(item.spec || item.product_name || "")}</p>${decisionTag}<div class="actions factory-item-actions"><button class="ghost danger" type="button" data-report-exception="${escapeHtml(item.id)}">上报异常</button></div></article>`;
-  }).join("") || `<p class="factory-pending-empty">${factoryPendingView ? "当前作业类型暂无待处理物品" : "暂不展示全部物品，避免列表过长。"}</p>`;
+    return `<article class="task-card compact"><div class="card-head"><h3>${escapeHtml(displayWashLabelBarcode(item.barcode, "未绑定水洗标"))}</h3><span>${escapeHtml(item.item_status)}</span></div>${workOverdueBadge(overdue)}<p>${escapeHtml(order.customer_name || "")} · ${escapeHtml(order.phone || "")}</p><p>${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</p><p>${escapeHtml(item.spec || item.product_name || "")}</p>${decisionTag}<div class="actions factory-item-actions">${canScan ? `<button type="button" data-work-overdue-scan="${mode}">扫码${mode === "factory_in" ? "入库" : "出库"}</button>` : ""}<button class="ghost danger" type="button" data-report-exception="${escapeHtml(item.id)}">上报异常</button></div></article>`;
+  }).join("") || `<p class="factory-pending-empty">${factoryOverdueFilter ? (factoryOverdueReadFailed ? "超时提醒读取失败，请刷新。" : "没有对应的超时物品。") : factoryPendingView ? "当前作业类型暂无待处理物品" : "暂不展示全部物品，避免列表过长。"}</p>`;
 }
 
 function selectFactoryPendingView(view) {
   const nextView = ["pending-in", "pending-out", "pending-wash-return"].includes(view) ? view : "";
-  factoryPendingView = factoryPendingView === nextView ? "" : nextView;
+  factoryPendingView = !factoryOverdueFilter && factoryPendingView === nextView ? "" : nextView;
+  factoryOverdueFilter = "";
   if ($("factoryPendingPanel")) $("factoryPendingPanel").open = true;
   if (factoryPendingView === "pending-wash-return") return loadFactoryReturnWork();
   renderFactoryPendingItems();
@@ -7150,8 +7269,13 @@ function renderFactoryReturnWork() {
 }
 
 async function loadFactoryItems() {
+  const client = sb;
+  const userId = currentUser?.id;
+  const version = ++factoryItemLoadVersion;
+  const isCurrent = () => client === sb && userId === currentUser?.id && version === factoryItemLoadVersion;
   const returnWork = loadFactoryReturnWork();
-  let query = sb.from("order_items").select("*, orders(*)", { count: "exact" }).order("updated_at", { ascending: false });
+  const overdueLoad = $("factoryOverdue") ? loadOrderOverdueSnapshot({ refresh: true }) : null;
+  let query = client.from("order_items").select("*, orders(*)", { count: "exact" }).order("updated_at", { ascending: false });
   if (factoryDashboardFilter === "pending-in") {
     query = query.eq("item_status", "已取件");
   } else if (factoryDashboardFilter === "pending-out") {
@@ -7159,8 +7283,29 @@ async function loadFactoryItems() {
   } else {
     query = query.in("item_status", ["已取件", ...FACTORY_PENDING_OUT_STATUSES]);
   }
-  const { data, error, count } = await query.limit(500);
-  if (error) return setMessage("factoryItemList", error.message, "warn");
+  const [{ data, error, count }, overdue] = await Promise.all([query.limit(500), overdueLoad]);
+  if (!isCurrent()) return;
+  if (error) {
+    renderWorkOverdueButtons("factory", {}, factoryOverdueFilter, true);
+    return setMessage("factoryItemList", error.message, "warn");
+  }
+  const extraRows = [];
+  let extraFailed = false;
+  const existingIds = new Set((data || []).map(({ id }) => id));
+  const missingIds = [...(overdue?.items?.values() || [])]
+    .filter(({ itemId, key }) => !existingIds.has(itemId) && (key === "overdue-record" || key === "overdue-outbound"))
+    .map(({ itemId }) => itemId);
+  for (let offset = 0; offset < missingIds.length; offset += 100) {
+    const result = await client.from("order_items").select("*, orders(*)").in("id", missingIds.slice(offset, offset + 100));
+    if (!isCurrent()) return;
+    if (result.error) {
+      extraFailed = true;
+      break;
+    }
+    extraRows.push(...(result.data || []));
+  }
+  factoryOverdueExtraRows = extraRows;
+  factoryOverdueReadFailed = Boolean(overdue?.error) || extraFailed;
   let rows = data || [];
   let activeLabel = "";
   let queueTitle = "待处理概览";
@@ -8128,7 +8273,7 @@ function renderFactoryScanQueue() {
   if (list) {
     list.innerHTML = factoryScanQueue.map((entry, index) => `<li>
       <span class="factory-scan-queue-index">${index + 1}</span>
-      <div class="factory-scan-queue-main"><strong class="factory-scan-queue-barcode">${escapeHtml(entry.barcode)}</strong>${entry.returnOutbound ? '<span class="wash-return-tag">退洗送回</span>' : ""}<span class="factory-scan-queue-source">${escapeHtml(entry.itemName || entry.source || "扫码")}</span></div>
+      <div class="factory-scan-queue-main"><strong class="factory-scan-queue-barcode">${escapeHtml(entry.barcode)}</strong>${entry.returnOutbound ? '<span class="wash-return-tag">退洗送回</span>' : ""}<span class="factory-scan-queue-source">${escapeHtml(entry.itemName || entry.source || "扫码")}</span>${workOverdueBadge(entry.overdue)}</div>
       ${entry.loading ? '<span class="factory-scan-queue-source">正在核对洗护状态...</span>' : settlementSchemaAvailable && !entry.returnOutbound ? `<div class="factory-queue-settlement">
         <div class="factory-queue-settlement-heading"><select class="input" data-factory-queue-settlement="${index}">${settlementCategoryOptions(entry.settlementCategory)}</select><span class="settlement-status ${validSettlementCategoryKey(entry.settlementCategory) ? entry.settlementConfirmed ? "confirmed" : "suggested" : "pending"}">${validSettlementCategoryKey(entry.settlementCategory) ? entry.settlementConfirmed ? "已确认" : "提交批次时确认" : "请选择品类"}</span></div>
         <div class="settlement-other-fields ${entry.settlementCategory === SETTLEMENT_OTHER ? "" : "hidden"}" data-factory-other-fields="${index}">
@@ -8187,6 +8332,7 @@ async function queueFactoryBarcode(value, source = "扫码") {
   Object.assign(entry, {
     itemId: item.id,
     itemName: washItemShortName(item),
+    overdue: workOverdueItem(item.id, factoryScanMode === "factory_in" ? "overdue-record" : "overdue-outbound"),
     returnOutbound: factoryScanMode === "factory_out" && returnLabel === "退洗",
     settlementCategory: queueCategory,
     settlementConfirmed: settlement.confirmed && storedIsActive,
@@ -8203,11 +8349,12 @@ async function queueFactoryBarcode(value, source = "扫码") {
   factoryScanSuccessCount += 1;
   renderFactoryScanQueue();
   const queuePosition = factoryScanQueue.indexOf(entry) + 1;
-  const message = entry.returnOutbound
+  const overdueNotice = entry.overdue ? WORK_OVERDUE_LABELS[entry.overdue.key][0] + " · " : "";
+  const message = overdueNotice + (entry.returnOutbound
     ? `${barcode} 退洗送回 · 已加入出库批次，请单独放置。`
-    : `${barcode} 已加入第 ${queuePosition} 件，继续扫描；扫完后点击“确认整批处理”。`;
+    : `${barcode} 已加入第 ${queuePosition} 件，继续扫描；扫完后点击“确认整批处理”。`);
   addFactoryScanHistory(message, "success");
-  setFactoryScanFeedback(message, "success");
+  setFactoryScanFeedback(message, entry.overdue ? "warn" : "success");
   notifyFactoryScan(true);
   return true;
 }
@@ -9517,6 +9664,7 @@ function bindEvents() {
   });
   on("courierPickupDate", "change", () => {
     courierDashboardFilter = "";
+    courierOverdueFilter = "";
     courierActivePickupAreaKey = "";
     loadCourierTasks();
   });
@@ -9578,6 +9726,30 @@ function bindEvents() {
     }
     const factoryOrderExceptionBtn = event.target.closest("[data-factory-order-exception]");
     if (factoryOrderExceptionBtn) openFactoryOrderException(factoryOrderExceptionBtn.dataset.factoryOrderException);
+    const overdueButton = event.target.closest("[data-work-overdue]");
+    if (overdueButton) {
+      const key = overdueButton.dataset.workOverdue;
+      if (APP_MODE === "factory") {
+        const view = key === "overdue-record" ? "pending-in" : "pending-out";
+        factoryOverdueFilter = factoryOverdueFilter === key ? "" : key;
+        factoryPendingView = view;
+        const nav = document.querySelector('[data-mobile-tab="pending"]');
+        if (nav) nav.click();
+        if ($("factoryPendingPanel")) $("factoryPendingPanel").open = true;
+        renderFactoryPendingItems();
+      } else if (APP_MODE === "courier") {
+        courierOverdueFilter = courierOverdueFilter === key ? "" : key;
+        courierActivePickupAreaKey = "";
+        renderCourierRouteTasks();
+      }
+    }
+    const overdueScan = event.target.closest("[data-work-overdue-scan]");
+    if (overdueScan && APP_MODE === "factory") {
+      const nav = document.querySelector('[data-mobile-tab="scan"]');
+      const mode = overdueScan.dataset.workOverdueScan;
+      if (!factoryScanQueue.length || factoryScanMode === mode) nav?.click();
+      activateFactoryScanMode(mode);
+    }
     const factoryPendingViewBtn = event.target.closest("[data-factory-pending-view]");
     if (factoryPendingViewBtn) selectFactoryPendingView(factoryPendingViewBtn.dataset.factoryPendingView);
     const newExceptionTicketBtn = event.target.closest("[data-new-exception-ticket]");
@@ -9592,7 +9764,7 @@ function bindEvents() {
     }
     if (event.target.closest("[data-close-factory-work]") && !factoryWorkBusy) { $("factoryWorkDialog")?.close(); factoryWorkContext = null; }
     const reportExceptionBtn = event.target.closest("[data-report-exception]");
-    if (reportExceptionBtn) openExceptionTicketDialog(factoryItemRows.find((item) => item.id === reportExceptionBtn.dataset.reportException) || null);
+    if (reportExceptionBtn) openExceptionTicketDialog(factoryItemRows.concat(factoryOverdueExtraRows).find((item) => item.id === reportExceptionBtn.dataset.reportException) || null);
     const pickupExceptionBtn = event.target.closest("[data-report-pickup-exception]");
     if (pickupExceptionBtn) openCourierPickupException(pickupExceptionBtn.dataset.reportPickupException);
     const returnExceptionBtn = event.target.closest("[data-report-return-exception]");
@@ -9784,7 +9956,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=119", { updateViaCache: "none" })
+    .register("./sw.js?v=120", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }

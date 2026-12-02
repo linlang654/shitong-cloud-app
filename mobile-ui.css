@@ -118,3 +118,84 @@
     display: none;
   }
 }
+
+.work-overdue-panel {
+  padding: 12px;
+}
+
+.work-overdue-panel h2 {
+  margin: 0 0 8px;
+}
+
+.work-overdue-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.work-overdue-grid button.ghost {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 8px 12px;
+}
+
+.work-overdue-grid button strong {
+  font-size: 19px;
+}
+
+.work-overdue-grid button.has-overdue {
+  color: #9b300d;
+  background: #fff5ec;
+  border-color: #efc7ad;
+}
+
+.work-overdue-grid button[aria-pressed="true"] {
+  color: #8d2b0b;
+  background: #ffe4d1;
+  border-color: #bb4a15;
+}
+
+.work-overdue-badge {
+  display: inline-block;
+  align-self: start;
+  justify-self: start;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: #922c12;
+  background: #fff0e7;
+  border-radius: 5px;
+  padding: 3px 7px;
+  max-width: 100%;
+}
+
+.courier-return-item > .work-overdue-badge {
+  grid-column: 1 / -1;
+}
+
+.work-overdue-status {
+  margin: 6px 0 0;
+  color: #9b300d;
+  font-size: 13px;
+}
+
+.work-overdue-status:empty {
+  display: none;
+}
+
+.scan-feedback.warn {
+  background: #fff0e7;
+  border-color: #efc7ad;
+  color: #922c12;
+}
+
+@media (max-width: 760px) {
+  .factory-pending-panel.is-overdue-filtered .factory-pending-quick-actions,
+  .factory-pending-panel.is-overdue-filtered #factoryPendingOrderSearchBtn,
+  .courier-page .is-overdue-filtered .hero-panel > p {
+    display: none;
+  }
+}

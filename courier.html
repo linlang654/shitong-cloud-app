@@ -6,10 +6,10 @@
     <meta name="theme-color" content="#f26a1b" />
     <title>配送员工作台 - 事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="./styles.css?v=119" />
+    <link rel="stylesheet" href="./styles.css?v=120" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <link rel="stylesheet" href="./local-ui.css?v=119" />
-    <link rel="stylesheet" href="./mobile-ui.css?v=119" />
+    <link rel="stylesheet" href="./local-ui.css?v=120" />
+    <link rel="stylesheet" href="./mobile-ui.css?v=120" />
   </head>
   <body data-app-mode="courier" class="role-page courier-page">
     <header class="topbar">
@@ -36,6 +36,14 @@
       </section>
 
       <section class="workspace hidden" data-auth-only>
+        <section class="panel work-overdue-panel" id="courierOverdue" aria-labelledby="courierOverdueTitle">
+          <h2 id="courierOverdueTitle">超时待办</h2>
+          <div class="work-overdue-grid">
+            <button class="ghost" type="button" data-work-overdue="overdue-pickup" aria-pressed="false"><span>未取件</span><strong>—</strong></button>
+            <button class="ghost" type="button" data-work-overdue="overdue-delivery" aria-pressed="false"><span>未送达</span><strong>—</strong></button>
+          </div>
+          <p class="work-overdue-status" role="status"></p>
+        </section>
         <div class="panel hero-panel">
           <h2>当前待办路线</h2>
           <p>全部待取包含未来预约，待办路线只显示已到期的取件。到达楼栋后先送回、再取件。</p>
@@ -80,8 +88,8 @@
       </div>
     </dialog>
 
-    <script src="./app.js?v=119"></script>
-    <script src="./local-ui.js?v=119"></script>
-    <script src="./mobile-ui.js?v=119"></script>
+    <script src="./app.js?v=120"></script>
+    <script src="./local-ui.js?v=120"></script>
+    <script src="./mobile-ui.js?v=120"></script>
   </body>
 </html>
