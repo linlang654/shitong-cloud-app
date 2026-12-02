@@ -180,6 +180,9 @@ let courierPickupTaskRows = [];
 let courierRetryTaskRows = [];
 let courierReturnTaskRows = [];
 let courierTaskLoadVersion = 0;
+let courierTaskReads = 0;
+let courierTaskScope = null;
+let courierSearchTimer;
 let courierTaskLoadErrors = [];
 let courierActivePickupAreaKey = "";
 let courierPickupDateInitialized = false;
@@ -699,6 +702,10 @@ async function signOut() {
   await sb.auth.signOut();
   currentUser = null;
   currentProfile = null;
+  courierPickupBusyTaskId = "";
+  courierReturnBusyTaskId = "";
+  courierTaskScope = null;
+  clearTimeout(courierSearchTimer);
   manualOrderRequestId = "";
   $("manualOrderForm")?.reset();
   $("manualOrderItems")?.replaceChildren();
@@ -2151,15 +2158,16 @@ async function refreshAll({ reusePending = false } = {}) {
   const load = { client: sb, userId: currentUser.id };
   refreshLoad = load;
   load.promise = (async () => {
+    const retryReady = detectRetryPickupSchemaAvailability();
+    const courierReady = APP_MODE === "courier" ? loadCourierTasks({ retryReady }) : null;
     await Promise.all([
       APP_MODE === "admin" ? loadRecognitionRules() : Promise.resolve(),
       detectSettlementSchemaAvailability(), detectWashAdjustmentSchemaAvailability(),
-      detectExceptionTicketSchemaAvailability(), detectRetryPickupSchemaAvailability(), loadSettlementCatalog(true),
+      detectExceptionTicketSchemaAvailability(), retryReady, loadSettlementCatalog(true), courierReady,
     ]);
     if (sb !== load.client || currentUser?.id !== load.userId) return;
     const tasks = [];
     if (APP_MODE === "admin") tasks.push(loadStats(), loadAdmin());
-    if (APP_MODE === "courier") tasks.push(loadCourierTasks());
     if (APP_MODE === "factory") tasks.push(loadFactoryItems(), loadFactoryDailyScans(), $("factoryExceptionDialog")?.open ? loadFactoryExceptionTickets() : loadFactoryExceptionBadge());
     await Promise.all(tasks);
     if (APP_MODE === "factory") $("barcodeInput")?.focus();
@@ -6305,21 +6313,49 @@ async function loadRowsById(createQuery) {
   }
 }
 
-async function loadCourierTasks() {
+const COURIER_ORDER_FIELDS = "id,order_no,customer_name,phone,school,campus,building,address,exception_note";
+const COURIER_ITEM_FIELDS = "id,order_id,barcode,image_links,product_name,spec,item_status,item_index";
+const COURIER_RETURN_FIELDS = "id,status,outbound_date,updated_at,delivery_photo_path,delivery_short_code,delivered_at";
+
+function courierTaskQuery(client, table, fields, statusFilter, dateColumn, history, date) {
+  const query = client.from(table).select(fields);
+  if (history) return query;
+  const start = new Date(date + "T00:00:00");
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  return query.or([statusFilter, dateColumn + ".eq." + date,
+    "and(updated_at.gte." + start.toISOString() + ",updated_at.lt." + end.toISOString() + ")"].join(","));
+}
+
+function loadCourierTasks({ retryReady } = {}) {
   if (!sb) return;
   const client = sb;
   const userId = currentUser?.id;
+  courierTaskReads += 1;
+  return readCourierTasks(client, userId, retryReady).finally(() => { courierTaskReads -= 1; });
+}
+
+async function readCourierTasks(client, userId, retryReady) {
   const version = ++courierTaskLoadVersion;
+  const isCurrent = () => version === courierTaskLoadVersion && client === sb && userId === currentUser?.id;
   const list = $("courierRouteTaskList");
+  const date = selectedCourierPickupDate() || todayDate();
+  const history = Boolean(text($("courierSearch")?.value));
   if (list && !list.innerHTML) setMessage("courierRouteTaskList", "正在读取配送任务…");
+  const read = (table, fields, status, dateColumn) =>
+    loadRowsById(() => courierTaskQuery(client, table, fields, status, dateColumn, history, date));
+  const returnItemFields = COURIER_ITEM_FIELDS + ",wash_decision,orders(" + COURIER_ORDER_FIELDS + ")";
   const [pickup, retries, returns] = await Promise.all([
-    loadRowsById(() => client.from("pickup_tasks").select("*, orders(*, order_items(id,barcode,image_links,product_name,spec,item_status))")),
-    retryPickupSchemaAvailable
-      ? loadRowsById(() => client.from("pickup_retry_tasks").select("*, order_items(id,order_id,barcode,image_links,product_name,spec,item_status,orders(*))"))
-      : Promise.resolve({ data: [], error: null }),
-    loadRowsById(() => client.from("return_tasks").select("*, order_items(*, orders(*))")),
+    read("pickup_tasks", "id,status,pickup_date,updated_at,orders(" + COURIER_ORDER_FIELDS + ",order_items(" + COURIER_ITEM_FIELDS + "))",
+      "status.in.(待取件,未找到)", "pickup_date"),
+    Promise.resolve(retryReady).then(() => isCurrent() && retryPickupSchemaAvailable
+      ? read("pickup_retry_tasks", "id,status,pickup_date,updated_at,reason,attempt_no,order_items(" + COURIER_ITEM_FIELDS + ",orders(" + COURIER_ORDER_FIELDS + "))",
+        "status.in.(待补取,未找到)", "pickup_date")
+      : { data: [], error: null }),
+    read("return_tasks", COURIER_RETURN_FIELDS + ",order_items(" + returnItemFields + ")",
+      "status.not.in.(已送达,已取消,异常)", "outbound_date"),
   ]);
-  if (version !== courierTaskLoadVersion || client !== sb || userId !== currentUser?.id) return;
+  if (!isCurrent()) return;
   courierTaskLoadErrors = [];
   for (const [label, result] of [["取件", pickup], ["补取", retries], ["送回", returns]]) {
     if (!result.error) continue;
@@ -6342,10 +6378,35 @@ async function loadCourierTasks() {
     activeLabel = "驾驶舱筛选：待送回";
   }
   renderActiveFilter("courierActiveFilter", activeLabel, "courier");
-  courierPickupTaskRows = pickup.error ? [] : pickupRows;
-  courierRetryTaskRows = retries.error ? [] : retryRows;
-  courierReturnTaskRows = returns.error ? [] : returnRows;
+  courierPickupTaskRows = pickupRows;
+  courierRetryTaskRows = retryRows;
+  courierReturnTaskRows = returnRows;
+  courierTaskScope = courierTaskLoadErrors.length ? null : { client, userId, date, history };
   renderCourierRouteTasks();
+
+  // A partially delivered order still shows earlier returned items and their proof.
+  if (history || !returnRows.length || courierDashboardFilter) return;
+  const orderIds = [...new Set(returnRows.map((task) => task.order_items?.order_id).filter(Boolean))];
+  const knownIds = new Set(returnRows.map(({ id }) => id));
+  const related = [];
+  for (let offset = 0; offset < orderIds.length; offset += 100) {
+    const { data, error } = await loadRowsById(() => client.from("return_tasks")
+      .select(COURIER_RETURN_FIELDS + ",order_items!inner(" + returnItemFields + ")")
+      .in("order_items.order_id", orderIds.slice(offset, offset + 100))
+      .in("status", [...COURIER_RETURN_FINISHED_STATUSES]));
+    if (!isCurrent()) return;
+    if (error) {
+      courierTaskLoadErrors.push("送回历史");
+      courierTaskScope = null;
+      renderCourierRouteTasks();
+      return;
+    }
+    related.push(...data.filter(({ id }) => !knownIds.has(id)));
+  }
+  if (related.length) {
+    courierReturnTaskRows = returnRows.concat(related);
+    renderCourierRouteTasks();
+  }
 }
 
 function renderPickupCard(record, processed = false) {
@@ -6639,6 +6700,8 @@ function renderCourierRouteTasks() {
   const selectedDate = selectedCourierPickupDate();
   const activityDate = selectedDate || today;
   const hasSearch = Boolean(text($("courierSearch")?.value));
+  const historyHint = hasSearch && !courierTaskScope?.history && !courierTaskLoadErrors.length
+    ? '<p class="hint" role="status">正在搜索历史任务…</p>' : "";
   const processedPickups = pickupRecords.filter((record) => !courierPickupRecordOpen(record) && (hasSearch || courierPickupRecordFinishedOnDate(record, activityDate)));
   const returnRecords = filteredCourierReturnRecords();
   courierReturnOrderGroups = aggregateCourierReturnOrders(returnRecords);
@@ -6655,12 +6718,13 @@ function renderCourierRouteTasks() {
   const activeArea = ensureCourierActivePickupArea(pendingAreas);
   const hasAnyTask = pendingPickups.length || futurePickups.length || processedPickups.length || pendingReturns.length || processedReturns.length;
   if (!hasAnyTask) {
-    target.innerHTML = loadWarning || `<p class="hint">当前没有未完成取件或送回任务${selectedDate ? `，${escapeHtml(selectedDate)} 也没有处理记录` : ""}。</p>`;
+    target.innerHTML = loadWarning || historyHint || `<p class="hint">当前没有未完成取件或送回任务${selectedDate ? `，${escapeHtml(selectedDate)} 也没有处理记录` : ""}。</p>`;
     return;
   }
   const completed = processedPickups.length + processedReturns.length;
   target.innerHTML = `
     ${loadWarning}
+    ${historyHint}
     ${renderCourierRouteCockpit(pendingPickups, futurePickups, pendingReturns, processedPickups, processedReturns, pendingAreas, activeArea)}
     <div class="courier-route-list">${pendingAreas.length ? renderCourierRouteTree(pendingAreas) : '<p class="success-note">当前没有到期的未完成任务。</p>'}</div>
     ${futurePickups.length ? `<details class="pickup-processed courier-future-pickups"><summary><strong>未来预约</strong><span>${futurePickups.length} 项</span></summary><div class="pickup-processed-body">${buildCourierRouteAreas(futurePickups, []).map((area) => `<p><strong>${escapeHtml(pickupAreaLabel(area))}</strong> · ${area.pickups.length} 项</p>`).join("")}</div></details>` : ""}
@@ -6676,53 +6740,90 @@ function renderCourierRouteTasks() {
   }
 }
 
+function markCourierPickupBusy(taskId) {
+  courierPickupBusyTaskId = taskId;
+  const card = $("courierRouteTaskList")?.querySelector?.(`[data-pickup-card="${CSS.escape(taskId)}"]`);
+  if (!card) return;
+  card.setAttribute("aria-busy", "true");
+  const status = card.querySelector(".card-head span");
+  if (status) status.textContent = "提交中…";
+  card.querySelectorAll(".pickup-status-actions button").forEach((button) => { button.disabled = true; });
+}
+
+function settleCourierTaskUpdate() {
+  courierPickupScrollToNext = true;
+  renderCourierRouteTasks();
+  if (courierTaskReads) loadCourierTasks();
+}
+
+async function saveCourierPickup({ taskId, orderId, status, note, itemId = null }) {
+  const retry = Boolean(itemId);
+  const client = sb;
+  const userId = currentUser?.id;
+  const isCurrent = () => client === sb && userId === currentUser?.id;
+  const now = new Date().toISOString();
+  const taskUpdate = { status, operator_id: currentProfile?.id || null, updated_at: now };
+  if (!retry) taskUpdate.exception_note = note;
+  if (retry && note) taskUpdate.reason = note;
+  const itemStatus = retry ? (status === "已补取" ? "已取件" : "待补取") : status;
+  markCourierPickupBusy(taskId);
+
+  try {
+    const itemWrite = client.from("order_items").update({ item_status: itemStatus, updated_at: now });
+    const [taskResult, itemResult, orderResult] = await Promise.all([
+      client.from(retry ? "pickup_retry_tasks" : "pickup_tasks").update(taskUpdate).eq("id", taskId).select("id").maybeSingle(),
+      (retry ? itemWrite.eq("id", itemId) : itemWrite.eq("order_id", orderId).in("item_status", [...PICKUP_OPEN_STATUSES])).select("id,item_status"),
+      !retry && note ? client.from("orders").update({ exception_note: note, updated_at: now }).eq("id", orderId) : {},
+    ]);
+    if (!isCurrent()) return;
+    const failure = taskResult.error || itemResult.error || orderResult.error;
+    if (failure || !taskResult.data || (retry && !itemResult.data?.length)) {
+      throw failure || new Error("这项任务已变化，请核对最新状态。");
+    }
+
+    const task = (retry ? courierRetryTaskRows : courierPickupTaskRows).find((row) => row.id === taskId);
+    if (task) {
+      Object.assign(task, taskUpdate);
+      const updatedItems = new Map((itemResult.data || []).map((item) => [item.id, item.item_status]));
+      const items = retry ? [relationOne(task.order_items)] : task.orders?.order_items || [];
+      for (const item of items) {
+        if (updatedItems.has(item.id)) item.item_status = updatedItems.get(item.id);
+      }
+      if (!retry && note && task.orders) task.orders.exception_note = note;
+    }
+    courierPickupBusyTaskId = "";
+    settleCourierTaskUpdate();
+
+  } catch (error) {
+    if (!isCurrent()) return;
+    if (courierPickupBusyTaskId === taskId) courierPickupBusyTaskId = "";
+    renderCourierRouteTasks();
+    loadCourierTasks();
+    alert(error?.message || "任务更新失败，正在重新读取。");
+    return;
+  }
+  try {
+    const log = await insertLog({ orderId, itemId, status, note: note || (retry ? "单个水洗标补取完成" : "") });
+    if (log?.error) throw log.error;
+  } catch (error) {
+    if (isCurrent()) {
+      console.warn("取件操作记录保存失败", error);
+      alert("任务状态已更新，操作记录保存失败。");
+    }
+  }
+}
+
 async function updatePickup(taskId, orderId, status) {
   if (courierPickupBusyTaskId) return;
   const note = status === "未找到" || status === "异常" ? prompt("请输入异常备注", status) || status : "";
-  const now = new Date().toISOString();
-  courierPickupBusyTaskId = taskId;
-  renderCourierRouteTasks();
-  const results = await Promise.all([
-    sb.from("pickup_tasks").update({ status, exception_note: note, operator_id: currentProfile?.id || null, updated_at: now }).eq("id", taskId),
-    sb.from("order_items").update({ item_status: status, updated_at: now }).eq("order_id", orderId).in("item_status", [...PICKUP_OPEN_STATUSES]),
-    note ? sb.from("orders").update({ exception_note: note, updated_at: now }).eq("id", orderId) : Promise.resolve({ error: null }),
-  ]);
-  const failure = results.find((result) => result.error)?.error;
-  if (failure) {
-    courierPickupBusyTaskId = "";
-    renderCourierRouteTasks();
-    return alert(failure.message);
-  }
-  await insertLog({ orderId, status, note });
-  courierPickupBusyTaskId = "";
-  courierPickupScrollToNext = true;
-  await loadCourierTasks();
+  return saveCourierPickup({ taskId, orderId, status, note });
 }
 
 async function updateRetryPickup(taskId, itemId, orderId, status) {
   if (courierPickupBusyTaskId) return;
   const note = status === "未找到" ? prompt("请输入未找到原因", "补取未找到") : "";
-  if (status === "未找到" && note === null) return;
-  const now = new Date().toISOString();
-  courierPickupBusyTaskId = taskId;
-  renderCourierRouteTasks();
-  const itemStatus = status === "已补取" ? "已取件" : "待补取";
-  const retryUpdate = { status, operator_id: currentProfile?.id || null, updated_at: now };
-  if (text(note)) retryUpdate.reason = text(note);
-  const results = await Promise.all([
-    sb.from("pickup_retry_tasks").update(retryUpdate).eq("id", taskId),
-    sb.from("order_items").update({ item_status: itemStatus, updated_at: now }).eq("id", itemId),
-  ]);
-  const failure = results.find((result) => result.error)?.error;
-  if (failure) {
-    courierPickupBusyTaskId = "";
-    renderCourierRouteTasks();
-    return alert(failure.message);
-  }
-  await insertLog({ orderId, itemId, status, note: text(note) || "单个水洗标补取完成" });
-  courierPickupBusyTaskId = "";
-  courierPickupScrollToNext = true;
-  await loadCourierTasks();
+  if (note === null) return;
+  return saveCourierPickup({ taskId, orderId, status, note: text(note), itemId });
 }
 
 async function rescheduleRetryPickup(taskId) {
@@ -6733,9 +6834,12 @@ async function rescheduleRetryPickup(taskId) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text(pickupDate))) return alert("补取日期格式不正确");
   const reason = prompt("改约备注", task.reason || "客户改约补取");
   if (reason === null) return;
-  courierPickupBusyTaskId = taskId;
-  renderCourierRouteTasks();
-  const { error } = await sb.from("pickup_retry_tasks").update({ pickup_date: pickupDate, status: "待补取", reason: text(reason), operator_id: currentProfile?.id || null, updated_at: new Date().toISOString() }).eq("id", taskId);
+  const client = sb;
+  const userId = currentUser?.id;
+  const update = { pickup_date: pickupDate, status: "待补取", reason: text(reason), operator_id: currentProfile?.id || null, updated_at: new Date().toISOString() };
+  markCourierPickupBusy(taskId);
+  const { error } = await client.from("pickup_retry_tasks").update(update).eq("id", taskId);
+  if (client !== sb || userId !== currentUser?.id) return;
   courierPickupBusyTaskId = "";
   if (error) {
     renderCourierRouteTasks();
@@ -6743,8 +6847,9 @@ async function rescheduleRetryPickup(taskId) {
   }
   const item = relationOne(task.order_items);
   const order = relationOne(item.orders);
+  Object.assign(courierRetryTaskRows.find((row) => row.id === taskId) || task, update);
+  settleCourierTaskUpdate();
   await insertLog({ orderId: order.id, itemId: item.id, barcode: item.barcode, status: "补取改约", note: `${pickupDate}；${text(reason)}` });
-  await loadCourierTasks();
 }
 
 function clearCourierReturnProof(groupKey) {
@@ -6846,14 +6951,15 @@ async function confirmCourierReturnOrder(groupKey) {
     const photoUrl = sb.storage.from(RETURN_DELIVERY_BUCKET).getPublicUrl(uploadedPath)?.data?.publicUrl || "";
     if (!photoUrl) throw new Error("没有生成送达照片链接");
 
-    const returnResult = await sb.from("return_tasks").update({
+    const returnUpdate = {
       status: "已送达",
       delivery_photo_path: uploadedPath,
       delivery_short_code: deliveryShortCode,
       delivered_at: now,
       operator_id: currentProfile?.id || null,
       updated_at: now,
-    }).in("id", taskIds);
+    };
+    const returnResult = await sb.from("return_tasks").update(returnUpdate).in("id", taskIds);
     if (returnResult.error) {
       const missingDeliveryField = /delivery_photo_path|delivery_short_code/i.test(returnResult.error.message);
       throw new Error(missingDeliveryField ? "请先执行送达照片数据库迁移" : returnResult.error.message);
@@ -6886,8 +6992,18 @@ async function confirmCourierReturnOrder(groupKey) {
     });
     clearCourierReturnProof(groupKey);
     courierReturnBusyTaskId = "";
-    courierPickupScrollToNext = true;
-    await loadCourierTasks();
+    const sentIds = new Set(taskIds);
+    for (const task of courierReturnTaskRows) {
+      if (!sentIds.has(task.id)) continue;
+      Object.assign(task, returnUpdate);
+      if (task.order_items) {
+        task.order_items.item_status = "已送达";
+        if (washAdjustmentSchemaAvailable && task.order_items.wash_decision === WASH_DECISION_RETURN_PENDING) {
+          task.order_items.wash_decision = WASH_DECISION_RETURNED;
+        }
+      }
+    }
+    settleCourierTaskUpdate();
     showReturnDeliverySuccess(group.order, pendingRecords, photoUrl, returnDeliveryShortUrl(deliveryShortCode));
   } catch (error) {
     if (uploadedPath && !deliveryCommitted) await sb.storage.from(RETURN_DELIVERY_BUCKET).remove([uploadedPath]);
@@ -9390,8 +9506,14 @@ function bindEvents() {
   on("factoryItemSearch", "input", renderFactoryPendingItems);
   on("factoryItemStatusFilter", "change", renderFactoryPendingItems);
   on("courierSearch", "input", () => {
+    clearTimeout(courierSearchTimer);
     courierActivePickupAreaKey = "";
     renderCourierRouteTasks();
+    if (text($("courierSearch")?.value) && !courierTaskScope?.history) {
+      courierSearchTimer = setTimeout(() => {
+        if (text($("courierSearch")?.value) && !courierTaskScope?.history) loadCourierTasks();
+      }, 350);
+    }
   });
   on("courierPickupDate", "change", () => {
     courierDashboardFilter = "";
