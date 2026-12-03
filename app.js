@@ -10066,7 +10066,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=121", { updateViaCache: "none" })
+    .register("./sw.js?v=122", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }

@@ -5731,8 +5731,27 @@ code {
   text-align: left;
 }
 
-.order-note-button.has-note {
+#adminOrders .order-note-button:not(.has-note) {
+  color: #647084;
+  background: transparent;
+  border-color: transparent;
+  font-weight: 400;
+}
+
+#adminOrders .order-note-button:not(.has-note):enabled:hover {
+  color: #37465a;
+  background: #edf1f5;
+}
+
+#adminOrders .order-note-button.has-note {
   display: block;
+  color: #81380d;
+  background: #fff0e3;
+  border-color: #efc5a6;
+}
+
+#adminOrders .order-note-button.has-note:hover {
+  background: #ffe5cf;
 }
 
 .order-note-dialog {
