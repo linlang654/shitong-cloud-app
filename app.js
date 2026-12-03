@@ -144,8 +144,9 @@ let factoryReturnWork = null;
 let factoryOrderSearchRows = [];
 let factoryOrderSearchBusy = false;
 const FACTORY_EXCEPTION_PAGE_SIZE = 20;
-const FACTORY_WORK_PHOTO_LIMIT = 6;
-const FACTORY_WORK_PHOTO_MAX_BYTES = 100 * 1024 * 1024;
+const TICKET_PHOTO_LIMIT = 6;
+const TICKET_PHOTO_MAX_BYTES = 100 * 1024 * 1024;
+const ticketPhotoSelections = new WeakMap();
 let factoryExceptionRows = [];
 let factoryExceptionPage = 0;
 let factoryExceptionContext = null;
@@ -3953,6 +3954,64 @@ async function loadExceptionTicketEvidence(ticketId) {
   }
 }
 
+function bindTicketPhotoPicker(inputId, selectionId) {
+  const input = $(inputId);
+  const selection = $(selectionId);
+  const state = { files: [], selection };
+  ticketPhotoSelections.set(input, state);
+  input.addEventListener("change", () => {
+    const picked = [...(input.files || [])];
+    input.value = "";
+    if (!picked.length || input.disabled) return;
+    const available = TICKET_PHOTO_LIMIT - state.files.length;
+    const accepted = picked.slice(0, available);
+    const problem = ticketPhotoProblem(accepted);
+    if (!problem) state.files.push(...accepted);
+    renderTicketPhotoSelection(input, problem || (accepted.length < picked.length ? "最多保留 " + TICKET_PHOTO_LIMIT + " 张，超出的照片未加入。" : ""));
+  });
+  selection.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-remove-ticket-photo]");
+    if (!button || input.disabled) return;
+    state.files.splice(Number(button.dataset.removeTicketPhoto), 1);
+    renderTicketPhotoSelection(input);
+    input.focus();
+  });
+  renderTicketPhotoSelection(input);
+}
+
+function renderTicketPhotoSelection(input, message = "") {
+  const { files, selection } = ticketPhotoSelections.get(input);
+  selection.querySelector("[data-ticket-photo-count]").textContent = message
+    ? "已选 " + files.length + " / " + TICKET_PHOTO_LIMIT + " 张。" + message
+    : "已选 " + files.length + " / " + TICKET_PHOTO_LIMIT + " 张";
+  selection.querySelector("ul").innerHTML = files.map((file, index) =>
+    `<li><span title="${escapeHtml(file.name)}">第 ${index + 1} 张 · ${escapeHtml(file.name)}</span><button class="ghost small" type="button" data-remove-ticket-photo="${index}" aria-label="移除第 ${index + 1} 张照片" ${input.disabled ? "disabled" : ""}>移除</button></li>`,
+  ).join("");
+}
+
+function resetTicketPhotos(inputId) {
+  const input = $(inputId);
+  if (!input) return;
+  input.value = "";
+  const state = ticketPhotoSelections.get(input);
+  if (!state) return;
+  state.files.length = 0;
+  renderTicketPhotoSelection(input);
+}
+
+function selectedTicketPhotos(inputId) {
+  const input = $(inputId);
+  return [...(ticketPhotoSelections.get(input)?.files || input?.files || [])];
+}
+
+function setTicketPhotoPickerBusy(inputId, busy) {
+  const input = $(inputId);
+  if (!input) return;
+  input.disabled = busy;
+  const state = ticketPhotoSelections.get(input);
+  state?.selection.querySelectorAll("[data-remove-ticket-photo]").forEach((button) => { button.disabled = busy; });
+}
+
 function ensureExceptionTicketDialog() {
   if ($("exceptionTicketDialog")) return $("exceptionTicketDialog");
   document.body.insertAdjacentHTML("beforeend", `
@@ -3970,12 +4029,17 @@ function ensureExceptionTicketDialog() {
         <label id="exceptionTicketRetryDateField" class="field-group hidden"><span>补取日期</span><input id="exceptionTicketRetryDate" class="input" type="date" /><small>选中的水洗标会单独进入补取路线，订单内其他物品不受影响。</small></label>
         <label class="field-group"><span>问题说明</span><textarea id="exceptionTicketDescription" class="input" rows="3" maxlength="4000" placeholder="说明需要核查或处理的问题"></textarea></label>
         <label class="field-group"><span>建议处理方案</span><input id="exceptionTicketSolution" class="input" maxlength="1000" placeholder="例如：核查少件原因 / 返洗后反馈结果" /></label>
-        <label class="field-group"><span>异常照片（最多 6 张）</span><input id="exceptionTicketFiles" class="input" type="file" accept="image/*" multiple /></label>
-        <p class="hint">照片会在上传前缩小并压缩，单张保存约 600KB（上限 800KB）；原图每张最多 100MB。</p>
+        <label class="field-group"><span>拍照或选择异常照片</span><input id="exceptionTicketFiles" class="input" type="file" accept="image/*" multiple aria-describedby="exceptionTicketPhotoHint" /></label>
+        <p id="exceptionTicketPhotoHint" class="hint">可以逐张拍照追加，或从相册多选。原图每张最多 100MB。</p>
+        <div id="exceptionTicketPhotoSelection" class="ticket-photo-selection"><p class="hint" data-ticket-photo-count role="status"></p><ul></ul></div>
         <p id="exceptionTicketMessage" class="hint" role="status" aria-live="polite"></p>
         <div class="actions"><button type="button" data-submit-exception-ticket>提交工单</button><button class="ghost" type="button" data-close-exception-ticket>取消</button></div>
       </form>
     </dialog>`);
+  bindTicketPhotoPicker("exceptionTicketFiles", "exceptionTicketPhotoSelection");
+  $("exceptionTicketDialog").addEventListener("close", () => {
+    if (!$("exceptionTicketDialog").open) resetTicketPhotos("exceptionTicketFiles");
+  });
   $("exceptionTicketDialog").addEventListener("cancel", (event) => { if (exceptionTicketBusy) event.preventDefault(); });
   on("exceptionTicketItemSelect", "input", syncExceptionTicketItemSelection);
   on("exceptionTicketItemSelect", "change", syncExceptionTicketItemSelection);
@@ -4013,7 +4077,7 @@ function openExceptionTicketDialog(item = null, context = null) {
   $("exceptionTicketPriority").value = "普通";
   $("exceptionTicketDescription").value = "";
   $("exceptionTicketSolution").value = "";
-  $("exceptionTicketFiles").value = "";
+  resetTicketPhotos("exceptionTicketFiles");
   setMessage("exceptionTicketMessage", requireSelection ? "这个订单有多件物品，请先选中本次异常对应的水洗标。"
     : selectedItem?.barcode ? `水洗标 ${displayWashLabelBarcode(selectedItem.barcode)}` : "输入水洗标后提交", "hint");
   dialog.showModal();
@@ -4138,7 +4202,11 @@ async function submitExceptionTicket() {
   const description = text($("exceptionTicketDescription")?.value);
   if (!barcode) return setMessage("exceptionTicketMessage", "请先输入水洗标", "warn");
   if (!description) return setMessage("exceptionTicketMessage", "请填写问题说明", "warn");
+  const files = selectedTicketPhotos("exceptionTicketFiles");
+  const photoProblem = ticketPhotoProblem(files);
+  if (photoProblem) return setMessage("exceptionTicketMessage", photoProblem, "warn");
   exceptionTicketBusy = true;
+  setTicketPhotoPickerBusy("exceptionTicketFiles", true);
   if (itemSelect) itemSelect.disabled = true;
   document.querySelector("[data-submit-exception-ticket]")?.setAttribute("disabled", "disabled");
   setMessage("exceptionTicketMessage", "正在保存异常工单和照片...", "hint");
@@ -4168,11 +4236,6 @@ async function submitExceptionTicket() {
         .maybeSingle();
       if (existingError) throw existingError;
       if (existingTicket) throw new Error("这个水洗标已有同类型待处理工单，请勿重复上报");
-    }
-    const files = [...($("exceptionTicketFiles")?.files || [])];
-    if (files.length > 6) throw new Error("异常照片最多选择 6 张。");
-    if (files.some((file) => !String(file.type || "").startsWith("image/") || file.size > 100 * 1024 * 1024)) {
-      throw new Error("请选择图片文件，每张原图不能超过 100MB。");
     }
     const evidencePaths = [];
     for (const [index, file] of files.entries()) {
@@ -4251,6 +4314,7 @@ async function submitExceptionTicket() {
     setMessage("exceptionTicketMessage", ["PGRST202", "42703", "42883"].includes(error?.code) ? "当前业务库尚未启用工厂工单更新，请先完成本次数据库更新。" : error?.message || "异常工单提交失败", "warn");
   } finally {
     exceptionTicketBusy = false;
+    setTicketPhotoPickerBusy("exceptionTicketFiles", false);
     if (itemSelect) itemSelect.disabled = false;
     document.querySelector("[data-submit-exception-ticket]")?.removeAttribute("disabled");
   }
@@ -7494,21 +7558,20 @@ function openFactoryWorkDialog(ticketId, action) {
       <p id="factoryWorkSummary" class="hint"></p><p id="factoryWorkProblem" class="factory-work-text"></p>
       <label class="field-group"><span id="factoryWorkMessageLabel"></span><textarea id="factoryWorkMessage" class="input" rows="5" maxlength="4000"></textarea></label>
       <div id="factoryWorkPhotos" class="field-group">
-        <label class="file-button ghost-file factory-work-photo-picker"><span>选择处理照片</span><input id="factoryWorkFiles" type="file" accept="image/*" multiple aria-describedby="factoryWorkFilesHint factoryWorkFilesSelection" /></label>
-        <p id="factoryWorkFilesHint" class="hint">可一次选 ${FACTORY_WORK_PHOTO_LIMIT} 张，照片随回复提交。</p>
-        <p id="factoryWorkFilesSelection" class="hint" role="status"></p>
+        <label class="file-button ghost-file factory-work-photo-picker"><span>拍照或选择处理照片</span><input id="factoryWorkFiles" type="file" accept="image/*" multiple aria-describedby="factoryWorkFilesHint factoryWorkFilesSelection" /></label>
+        <p id="factoryWorkFilesHint" class="hint">可以逐张拍照追加，或从相册多选。</p>
+        <div id="factoryWorkFilesSelection" class="ticket-photo-selection"><p class="hint" data-ticket-photo-count role="status"></p><ul></ul></div>
       </div>
       <p id="factoryWorkMessageStatus" role="status" aria-live="polite"></p>
       <div class="actions"><button type="button" data-save-factory-work>提交</button><button class="ghost" type="button" data-close-factory-work>取消</button></div>
     </div></dialog>`);
     $("factoryWorkDialog").addEventListener("cancel", (event) => { if (factoryWorkBusy) event.preventDefault(); });
-    $("factoryWorkDialog").addEventListener("close", () => { if (!$("factoryWorkDialog").open && !factoryWorkBusy) factoryWorkContext = null; });
-    on("factoryWorkFiles", "change", (event) => {
-      const count = event.target.files.length;
-      $("factoryWorkFilesSelection").textContent = count ? `已选择 ${count} 张` : "";
-      const problem = factoryWorkPhotoProblem([...event.target.files]);
-      setMessage("factoryWorkMessageStatus", problem, problem ? "warn" : "hint");
+    $("factoryWorkDialog").addEventListener("close", () => {
+      if ($("factoryWorkDialog").open) return;
+      resetTicketPhotos("factoryWorkFiles");
+      if (!factoryWorkBusy) factoryWorkContext = null;
     });
+    bindTicketPhotoPicker("factoryWorkFiles", "factoryWorkFilesSelection");
   }
   factoryWorkContext = { client: sb, userId: currentUser.id, ticket: { ...ticket }, action };
   $("factoryWorkTitle").textContent = action === "reopen" ? "退回工厂重新处理" : "填写工厂处理结果";
@@ -7517,16 +7580,15 @@ function openFactoryWorkDialog(ticketId, action) {
   $("factoryWorkMessageLabel").textContent = action === "reopen" ? "重处理原因（必填）" : "处理说明";
   $("factoryWorkMessage").value = action === "reopen" ? "" : ticket.factory_reply || "";
   $("factoryWorkPhotos").classList.toggle("hidden", action !== "reply");
-  $("factoryWorkFiles").value = "";
-  $("factoryWorkFilesSelection").textContent = "";
+  resetTicketPhotos("factoryWorkFiles");
   setMessage("factoryWorkMessageStatus", "");
   $("factoryWorkDialog").showModal();
   if (action === "reopen") requestAnimationFrame(() => $("factoryWorkMessage")?.focus());
 }
 
-function factoryWorkPhotoProblem(files) {
-  if (files.length > FACTORY_WORK_PHOTO_LIMIT) return `每次最多选择 ${FACTORY_WORK_PHOTO_LIMIT} 张照片。`;
-  if (files.some((file) => !String(file.type || "").startsWith("image/") || !file.size || file.size > FACTORY_WORK_PHOTO_MAX_BYTES)) {
+function ticketPhotoProblem(files) {
+  if (files.length > TICKET_PHOTO_LIMIT) return `每次最多选择 ${TICKET_PHOTO_LIMIT} 张照片。`;
+  if (files.some((file) => !String(file.type || "").startsWith("image/") || !file.size || file.size > TICKET_PHOTO_MAX_BYTES)) {
     return "请选择图片文件，每张原图不能超过 100MB。";
   }
   return "";
@@ -7535,7 +7597,7 @@ function factoryWorkPhotoProblem(files) {
 async function performFactoryWorkAction(context, message, files = []) {
   if (factoryWorkBusy || !context || context.client !== sb || context.userId !== currentUser?.id) return;
   const photos = context.action === "reply" ? files : [];
-  const photoProblem = factoryWorkPhotoProblem(photos);
+  const photoProblem = ticketPhotoProblem(photos);
   if (photoProblem) return setMessage("factoryWorkMessageStatus", photoProblem, "warn");
   if (context.action !== "start" && !text(message) && !photos.length) {
     return setMessage("factoryWorkMessageStatus", context.action === "reply" ? "请填写处理说明或选择照片。" : "请填写重处理原因。", "warn");
@@ -7543,7 +7605,7 @@ async function performFactoryWorkAction(context, message, files = []) {
   const isCurrent = () => context.client === sb && context.userId === currentUser?.id;
   factoryWorkBusy = true;
   for (const button of document.querySelectorAll("[data-save-factory-work],[data-close-factory-work],[data-factory-work]")) button.disabled = true;
-  if ($("factoryWorkFiles")) $("factoryWorkFiles").disabled = true;
+  setTicketPhotoPickerBusy("factoryWorkFiles", true);
   if (context.action !== "start") setMessage("factoryWorkMessageStatus", "正在保存…");
   const photoPaths = [];
   let photoCommitPossible = false;
@@ -7607,7 +7669,7 @@ async function performFactoryWorkAction(context, message, files = []) {
       }
     }
     factoryWorkBusy = false;
-    if ($("factoryWorkFiles")) $("factoryWorkFiles").disabled = false;
+    setTicketPhotoPickerBusy("factoryWorkFiles", false);
     for (const button of document.querySelectorAll("[data-save-factory-work],[data-close-factory-work],[data-factory-work]")) button.disabled = false;
   }
 }
@@ -9868,7 +9930,7 @@ function bindEvents() {
     const factoryWorkButton = event.target.closest("[data-factory-work]");
     if (factoryWorkButton) openFactoryWorkDialog(factoryWorkButton.dataset.factoryWork, factoryWorkButton.dataset.workAction);
     if (event.target.closest("[data-save-factory-work]")) {
-      performFactoryWorkAction(factoryWorkContext, text($("factoryWorkMessage")?.value), [...($("factoryWorkFiles")?.files || [])]);
+      performFactoryWorkAction(factoryWorkContext, text($("factoryWorkMessage")?.value), selectedTicketPhotos("factoryWorkFiles"));
     }
     if (event.target.closest("[data-close-factory-work]") && !factoryWorkBusy) { $("factoryWorkDialog")?.close(); factoryWorkContext = null; }
     const reportExceptionBtn = event.target.closest("[data-report-exception]");
@@ -10066,7 +10128,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=122", { updateViaCache: "none" })
+    .register("./sw.js?v=123", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }

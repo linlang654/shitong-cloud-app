@@ -5762,3 +5762,28 @@ code {
   width: 100%;
   resize: vertical;
 }
+
+.ticket-photo-selection ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.ticket-photo-selection li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.ticket-photo-selection li span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ticket-photo-selection li button {
+  flex: none;
+}

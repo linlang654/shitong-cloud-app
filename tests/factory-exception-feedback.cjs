@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
+const { randomUUID } = require('node:crypto');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, '../app.js'), 'utf8');
 const startup = source.lastIndexOf('\nif ("serviceWorker" in navigator)');
@@ -174,6 +175,15 @@ test('factory cards escape report and feedback text and retain readonly order an
 test('a factory submission opens its matching feedback list without reloading admin statistics', async () => {
   const s = setup();
   const inserted = [];
+  const uploaded = [];
+  s.context.crypto = { randomUUID };
+  s.context.client.storage.from = (bucket) => {
+    assert.equal(bucket, 'exception-evidence');
+    return {upload: async (path, file) => {
+      uploaded.push({path, photo: file.photo});
+      return {error: null};
+    }};
+  };
   s.context.client.from = (table) => {
     if (table === 'order_items') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: 'item-1', order_id: 'order-1', barcode: '261123001' } }) }) }) };
     assert.equal(table, 'exception_tickets');
@@ -187,15 +197,38 @@ test('a factory submission opens its matching feedback list without reloading ad
   s.run(`
     loadStats = async () => { throw new Error('unexpected admin statistics'); };
     loadFactoryItems = insertLog = async () => {};
+    prepareReturnDeliveryPhoto = async (file) => file;
     openFactoryExceptionDialog = async () => { submissionViews.push([$('factoryExceptionSearch').value, $('factoryExceptionStatusFilter').value]); };
     document.querySelector = () => null;
   `);
   s.node('exceptionTicketItemId').value = 'item-1';
   s.node('exceptionTicketBarcode').value = '261123001';
   s.node('exceptionTicketDescription').value = '有掉色风险，请确认';
-  s.node('exceptionTicketFiles').files = [];
+  const input = s.node('exceptionTicketFiles');
+  const selection = s.node('testPhotoSelection');
+  const count = {}, list = {}, listeners = {};
+  selection.querySelector = (selector) => selector === 'ul' ? list : count;
+  selection.querySelectorAll = () => [];
+  selection.addEventListener = (event, listener) => { listeners[event] = listener; };
+  input.addEventListener = (event, listener) => { listeners[event] = listener; };
+  input.focus = () => {};
+  s.context.bindTicketPhotoPicker('exceptionTicketFiles', 'testPhotoSelection');
+  const pick = (...photos) => {
+    input.files = photos.map((photo) => ({type:'image/jpeg', size:42, name:'image.jpg', photo}));
+    listeners.change();
+  };
+  pick('first camera capture');
+  pick('second camera capture');
+  pick('to remove');
+  assert.match(count.textContent, /3 \/ 6/);
+  listeners.click({target:{closest: () => ({dataset:{removeTicketPhoto:'2'}})}});
+  assert.match(count.textContent, /2 \/ 6/);
+  assert.match(list.innerHTML, /移除第 2 张照片/);
   await s.context.submitExceptionTicket();
   assert.equal(inserted.length, 1);
+  assert.deepEqual(uploaded.map(({photo}) => photo), ['first camera capture', 'second camera capture']);
+  assert.deepEqual(Array.from(inserted[0].evidence_paths), uploaded.map(({path}) => path));
+  assert.notEqual(uploaded[0].path, uploaded[1].path);
   assert.equal(inserted[0].source, '工厂端');
   assert.equal(inserted[0].status, '待客服');
   assert.equal(inserted[0].reporter_id, 'factory-user');
