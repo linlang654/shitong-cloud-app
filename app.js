@@ -128,7 +128,7 @@ let factoryLastSeenAt = 0;
 const factoryLabelBatch = [];
 const factoryScanQueue = [];
 let factoryDailyScans = [];
-let factoryInboundHistory = null;
+let factoryScanHistoryView = null;
 let factoryDailyOutboundGroups = [];
 let factoryDailyOutboundBatches = [];
 let factoryDailyActiveOutboundBatchKey = "";
@@ -758,11 +758,11 @@ function setAuthGate(isAllowed) {
   if (APP_MODE === "factory" && !isAllowed) {
     resetFactoryExceptionView();
     factoryReturnWork = null;
-    factoryInboundHistory = null;
+    factoryScanHistoryView = null;
     factoryDailyActiveTab = "out";
-    $("factoryInboundHistoryForm")?.reset();
-    $("factoryInboundHistoryList")?.replaceChildren();
-    if ($("factoryInboundHistoryStatus")) $("factoryInboundHistoryStatus").textContent = "";
+    $("factoryScanHistoryViewForm")?.reset();
+    $("factoryScanHistoryViewList")?.replaceChildren();
+    if ($("factoryScanHistoryViewStatus")) $("factoryScanHistoryViewStatus").textContent = "";
     $("factoryReturnScanAlert")?.classList.add("hidden");
     if ($("factoryReturnScanDetail")) $("factoryReturnScanDetail").textContent = "";
     if ($("factoryPendingWashReturnSearch")) $("factoryPendingWashReturnSearch").value = "";
@@ -8271,26 +8271,28 @@ function switchFactoryDailyTab(tabName = "out") {
   });
 }
 
-async function loadFactoryInboundHistory({ refresh = false } = {}) {
-  const dateInput = $("factoryInboundHistoryDate");
-  const list = $("factoryInboundHistoryList");
-  const summary = $("factoryInboundHistoryStatus");
+async function loadFactoryScanHistoryView({ refresh = false } = {}) {
+  const dateInput = $("factoryScanHistoryViewDate");
+  const list = $("factoryScanHistoryViewList");
+  const summary = $("factoryScanHistoryViewStatus");
   if (!dateInput || !list || !summary || !sb || !currentUser || !canUseCurrentPage()) return;
   const date = dateInput.value;
+  const scanType = $("factoryScanHistoryViewType")?.value === "factory_out" ? "factory_out" : "factory_in";
+  const scanLabel = scanType === "factory_out" ? "出库" : "入库";
   if (!date || !dateInput.checkValidity()) {
-    summary.textContent = "请选择有效的入库日期。";
+    summary.textContent = "请选择有效的扫码日期。";
     list.replaceChildren();
     return;
   }
   const client = sb;
   const userId = currentUser.id;
-  let load = factoryInboundHistory;
-  if (refresh || load?.date !== date || load.client !== client || load.userId !== userId || load.error) {
+  let load = factoryScanHistoryView;
+  if (refresh || load?.date !== date || load.scanType !== scanType || load.client !== client || load.userId !== userId || load.error) {
     const start = new Date(date + "T00:00:00+08:00").toISOString();
     const end = new Date(Date.parse(start) + 24 * HOUR_MS).toISOString();
     const promise = loadRowsById(() => client.from("factory_scans")
       .select("id,item_id,barcode,scan_type,created_at,order_items(id,order_id,barcode,product_name,spec,orders(id,order_no,customer_name,phone,school,campus,building))")
-      .eq("scan_type", "factory_in").gte("created_at", start).lt("created_at", end))
+      .eq("scan_type", scanType).gte("created_at", start).lt("created_at", end))
       .then(({ data, error }) => {
         const latest = new Map();
         for (const row of data) {
@@ -8301,34 +8303,34 @@ async function loadFactoryInboundHistory({ refresh = false } = {}) {
         }
         return { scans: [...latest.values()], error };
       });
-    load = { date, client, userId, promise };
-    factoryInboundHistory = load;
+    load = { date, scanType, client, userId, promise };
+    factoryScanHistoryView = load;
   }
-  summary.textContent = "正在查询入库记录…";
+  summary.textContent = "正在查询" + scanLabel + "记录…";
   list.replaceChildren();
   const { scans, error } = await load.promise;
-  if (factoryInboundHistory !== load || sb !== client || currentUser?.id !== userId || dateInput.value !== date) return;
+  if (factoryScanHistoryView !== load || sb !== client || currentUser?.id !== userId || dateInput.value !== date) return;
   load.error = error;
   if (error) {
-    summary.textContent = "入库记录读取失败，请重试。";
+    summary.textContent = scanLabel + "记录读取失败，请重试。";
     return;
   }
-  const keyword = factorySearchTerm($("factoryInboundHistorySearch")?.value).toLowerCase();
+  const keyword = factorySearchTerm($("factoryScanHistoryViewSearch")?.value).toLowerCase();
   const matching = scans.filter(({ barcode, item, order }) => !keyword || [
     barcode, item.barcode, order.order_no, order.customer_name, order.phone,
   ].some((field) => factorySearchTerm(field).toLowerCase().includes(keyword)));
-  const groups = factoryDailyGroups("factory_in", "", { records: matching, groupByBatch: false });
-  summary.textContent = date + " · " + groups.length + " 单 / " + matching.length + " 件";
+  const groups = factoryDailyGroups(scanType, "", { records: matching, groupByBatch: false });
+  summary.textContent = date + " · " + scanLabel + " · " + groups.length + " 单 / " + matching.length + " 件";
   list.innerHTML = groups.length ? groups.map((group) => renderFactoryDailyOrder(group)).join("")
-    : '<p class="hint">没有符合条件的入库记录。</p>';
+    : '<p class="hint">没有符合条件的' + scanLabel + '记录。</p>';
 }
 
-function openFactoryInboundHistory() {
-  const input = $("factoryInboundHistoryDate");
+function openFactoryScanHistoryView() {
+  const input = $("factoryScanHistoryViewDate");
   if (!input) return;
   input.max = formatDateTime(new Date()).slice(0, 10);
   if (!input.value) input.value = formatDateTime(new Date(Date.now() - 24 * HOUR_MS)).slice(0, 10);
-  loadFactoryInboundHistory();
+  loadFactoryScanHistoryView();
 }
 
 function renderFactoryDailyLists() {
@@ -9881,16 +9883,15 @@ function bindEvents() {
   on("factoryExceptionPrevPage", "click", () => changeFactoryExceptionPage(-1));
   on("factoryExceptionNextPage", "click", () => changeFactoryExceptionPage(1));
   on("refreshFactoryDailyBtn", "click", () => {
-    if (factoryDailyActiveTab === "history") return loadFactoryInboundHistory({ refresh: true });
+    if (factoryDailyActiveTab === "history") return loadFactoryScanHistoryView({ refresh: true });
     return loadFactoryDailyScans();
   });
-  on("factoryInboundHistoryForm", "submit", (event) => {
+  on("factoryScanHistoryViewForm", "submit", (event) => {
     event.preventDefault();
-    loadFactoryInboundHistory();
+    loadFactoryScanHistoryView();
   });
-  on("factoryInboundHistoryDate", "change", () => {
-    loadFactoryInboundHistory();
-  });
+  on("factoryScanHistoryViewDate", "change", () => loadFactoryScanHistoryView());
+  on("factoryScanHistoryViewType", "change", () => loadFactoryScanHistoryView());
   on("factoryOutboundBatchSelect", "change", () => selectFactoryOutboundBatch($("factoryOutboundBatchSelect")?.value || ""));
   on("factoryDailyCollapseBtn", "click", () => toggleFactoryDailyPanel());
   on("factoryItemSearch", "input", renderFactoryPendingItems);
@@ -10078,7 +10079,7 @@ function bindEvents() {
     const factoryDailyTab = event.target.closest("[data-factory-daily-tab]");
     if (factoryDailyTab) {
       switchFactoryDailyTab(factoryDailyTab.dataset.factoryDailyTab);
-      if (factoryDailyActiveTab === "history") openFactoryInboundHistory();
+      if (factoryDailyActiveTab === "history") openFactoryScanHistoryView();
     }
     const settlementSaveBtn = event.target.closest("[data-save-settlement]");
     if (settlementSaveBtn) saveSettlementCategoryFromRow(settlementSaveBtn.dataset.saveSettlement);
@@ -10207,7 +10208,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=124", { updateViaCache: "none" })
+    .register("./sw.js?v=125", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }

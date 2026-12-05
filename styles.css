@@ -5788,14 +5788,14 @@ code {
   flex: none;
 }
 
-.factory-inbound-history-form {
+.factory-scan-history-form {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
   gap: 8px;
 }
 
-.factory-inbound-history-form .field-group {
+.factory-scan-history-form .field-group {
   flex: 1 1 12rem;
   min-width: 0;
 }

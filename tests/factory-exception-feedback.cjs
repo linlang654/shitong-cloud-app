@@ -338,11 +338,13 @@ test('factory work shows safe replies and keeps another handler and closed ticke
   assert.ok(!s.context.renderFactoryExceptionCard(row).includes('data-factory-work='));
 });
 
-test('historical inbound searches the selected Beijing day and counts each label once', async () => {
+test('historical lists search inbound and outbound separately by Beijing date', async () => {
   const s = setup();
-  const date = s.node('factoryInboundHistoryDate');
-  const list = s.node('factoryInboundHistoryList');
-  const status = s.node('factoryInboundHistoryStatus');
+  const date = s.node('factoryScanHistoryViewDate');
+  const type = s.node('factoryScanHistoryViewType');
+  type.value = 'factory_in';
+  const list = s.node('factoryScanHistoryViewList');
+  const status = s.node('factoryScanHistoryViewStatus');
   date.value = '2026-12-04';
   date.checkValidity = () => true;
   list.replaceChildren = () => { list.innerHTML = ''; };
@@ -356,12 +358,16 @@ test('historical inbound searches the selected Beijing day and counts each label
     assert.equal(table, 'factory_scans');
     const query = {
       select() { return this; },
-      eq(...args) { requests.push(args); return this; },
+      eq(...args) { this.scanType = args[1]; requests.push(args); return this; },
       gte(...args) { requests.push(args); return this; },
       lt(...args) { requests.push(args); return this; },
       order() { return this; },
       limit() { return this; },
-      then(resolve) { return resolve({ data: [
+      then(resolve) {
+        if (this.scanType === 'factory_out') return resolve({ data: [
+          { ...scan('4', 'i4', '261204099', '2026-12-04T05:00:00Z'), scan_type:'factory_out' },
+        ] });
+        return resolve({ data: [
         scan('1','i1','261204001','2026-12-04T01:10:00Z'),
         scan('2','i1','261204001','2026-12-04T03:10:00Z'),
         scan('3','i2','261204002','2026-12-04T04:00:00Z'),
@@ -369,7 +375,7 @@ test('historical inbound searches the selected Beijing day and counts each label
     };
     return query;
   };
-  await s.context.loadFactoryInboundHistory();
+  await s.context.loadFactoryScanHistoryView();
   assert.deepEqual(requests, [
     ['scan_type','factory_in'],
     ['created_at','2026-12-03T16:00:00.000Z'],
@@ -379,9 +385,17 @@ test('historical inbound searches the selected Beijing day and counts each label
   assert.match(list.innerHTML, /11:10:00/);
   assert.doesNotMatch(list.innerHTML, /09:10:00/);
 
-  s.node('factoryInboundHistorySearch').value = '261204002';
-  await s.context.loadFactoryInboundHistory();
+  s.node('factoryScanHistoryViewSearch').value = '261204002';
+  await s.context.loadFactoryScanHistoryView();
   assert.match(status.textContent, /1 单 \/ 1 件/);
   assert.doesNotMatch(list.innerHTML, /261204001/);
   assert.equal(requests.length, 3);
+
+  type.value = 'factory_out';
+  s.node('factoryScanHistoryViewSearch').value = '';
+  await s.context.loadFactoryScanHistoryView();
+  assert.deepEqual(requests[3], ['scan_type','factory_out']);
+  assert.match(status.textContent, /出库 · 1 单 \/ 1 件/);
+  assert.match(list.innerHTML, /261204099/);
+  assert.doesNotMatch(list.innerHTML, /261204002/);
 });
