@@ -7,10 +7,10 @@
     <title>工厂扫码台 - 事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/remixicon@4.6.0/fonts/remixicon.css" />
-    <link rel="stylesheet" href="./styles.css?v=123" />
+    <link rel="stylesheet" href="./styles.css?v=124" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <link rel="stylesheet" href="./local-ui.css?v=123" />
-    <link rel="stylesheet" href="./mobile-ui.css?v=123" />
+    <link rel="stylesheet" href="./local-ui.css?v=124" />
+    <link rel="stylesheet" href="./mobile-ui.css?v=124" />
   </head>
   <body data-app-mode="factory" class="role-page factory-page">
     <header class="topbar">
@@ -135,9 +135,10 @@
                 <button id="refreshFactoryDailyBtn" class="ghost" type="button">刷新清单</button>
               </div>
             </div>
-            <div class="factory-daily-tabs" role="tablist" aria-label="切换今日清单">
+            <div class="factory-daily-tabs" role="tablist" aria-label="切换出入库清单">
               <button id="factoryDailyOutTab" type="button" role="tab" aria-selected="true" data-factory-daily-tab="out">今日出库 <strong id="factoryTodayOutTabCount">0 件</strong></button>
               <button id="factoryDailyInTab" class="ghost" type="button" role="tab" aria-selected="false" data-factory-daily-tab="in">今日入库 <strong id="factoryTodayInTabCount">0 件</strong></button>
+              <button class="ghost" type="button" role="tab" aria-selected="false" data-factory-daily-tab="history">历史入库</button>
             </div>
             <div class="factory-daily-grid">
               <section class="factory-daily-column hidden" aria-labelledby="factoryTodayInTitle" data-factory-daily-view="in">
@@ -148,6 +149,16 @@
               <div id="factoryTodayInList" class="factory-daily-list">
                 <p class="hint">正在加载今日入库记录...</p>
               </div>
+              </section>
+              <section class="factory-daily-column hidden" aria-labelledby="factoryInboundHistoryTitle" data-factory-daily-view="history">
+                <div class="factory-daily-heading"><h3 id="factoryInboundHistoryTitle">历史入库</h3></div>
+                <form id="factoryInboundHistoryForm" class="factory-inbound-history-form">
+                  <label class="field-group"><span>入库日期</span><input id="factoryInboundHistoryDate" class="input" type="date" required /></label>
+                  <label class="field-group"><span>搜索入库记录</span><input id="factoryInboundHistorySearch" class="input" type="search" placeholder="水洗标、订单号、姓名或手机号" autocomplete="off" /></label>
+                  <button type="submit">查询</button>
+                </form>
+                <p id="factoryInboundHistoryStatus" class="hint" role="status"></p>
+                <div class="factory-daily-list" id="factoryInboundHistoryList"></div>
               </section>
               <section class="factory-daily-column outbound" aria-labelledby="factoryTodayOutTitle" data-factory-daily-view="out">
               <div class="factory-daily-heading">
@@ -289,8 +300,8 @@
       <div id="orderDialogBody" class="stack"></div>
     </dialog>
 
-    <script src="./app.js?v=123"></script>
-    <script src="./local-ui.js?v=123"></script>
-    <script src="./mobile-ui.js?v=123"></script>
+    <script src="./app.js?v=124"></script>
+    <script src="./local-ui.js?v=124"></script>
+    <script src="./mobile-ui.js?v=124"></script>
   </body>
 </html>

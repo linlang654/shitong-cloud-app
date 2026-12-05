@@ -337,3 +337,51 @@ test('factory work shows safe replies and keeps another handler and closed ticke
   row.status = '已解决';
   assert.ok(!s.context.renderFactoryExceptionCard(row).includes('data-factory-work='));
 });
+
+test('historical inbound searches the selected Beijing day and counts each label once', async () => {
+  const s = setup();
+  const date = s.node('factoryInboundHistoryDate');
+  const list = s.node('factoryInboundHistoryList');
+  const status = s.node('factoryInboundHistoryStatus');
+  date.value = '2026-12-04';
+  date.checkValidity = () => true;
+  list.replaceChildren = () => { list.innerHTML = ''; };
+  const order = { id:'demo-order', order_no:'DEMO', customer_name:'演示用户', phone:'13800000000' };
+  const scan = (id, item, barcode, created_at) => ({
+    id, item_id:item, barcode, created_at, scan_type:'factory_in',
+    order_items:{ id:item, order_id:order.id, orders:order },
+  });
+  const requests = [];
+  s.context.client.from = (table) => {
+    assert.equal(table, 'factory_scans');
+    const query = {
+      select() { return this; },
+      eq(...args) { requests.push(args); return this; },
+      gte(...args) { requests.push(args); return this; },
+      lt(...args) { requests.push(args); return this; },
+      order() { return this; },
+      limit() { return this; },
+      then(resolve) { return resolve({ data: [
+        scan('1','i1','261204001','2026-12-04T01:10:00Z'),
+        scan('2','i1','261204001','2026-12-04T03:10:00Z'),
+        scan('3','i2','261204002','2026-12-04T04:00:00Z'),
+      ] }); },
+    };
+    return query;
+  };
+  await s.context.loadFactoryInboundHistory();
+  assert.deepEqual(requests, [
+    ['scan_type','factory_in'],
+    ['created_at','2026-12-03T16:00:00.000Z'],
+    ['created_at','2026-12-04T16:00:00.000Z'],
+  ]);
+  assert.match(status.textContent, /1 单 \/ 2 件/);
+  assert.match(list.innerHTML, /11:10:00/);
+  assert.doesNotMatch(list.innerHTML, /09:10:00/);
+
+  s.node('factoryInboundHistorySearch').value = '261204002';
+  await s.context.loadFactoryInboundHistory();
+  assert.match(status.textContent, /1 单 \/ 1 件/);
+  assert.doesNotMatch(list.innerHTML, /261204001/);
+  assert.equal(requests.length, 3);
+});

@@ -128,6 +128,7 @@ let factoryLastSeenAt = 0;
 const factoryLabelBatch = [];
 const factoryScanQueue = [];
 let factoryDailyScans = [];
+let factoryInboundHistory = null;
 let factoryDailyOutboundGroups = [];
 let factoryDailyOutboundBatches = [];
 let factoryDailyActiveOutboundBatchKey = "";
@@ -757,6 +758,11 @@ function setAuthGate(isAllowed) {
   if (APP_MODE === "factory" && !isAllowed) {
     resetFactoryExceptionView();
     factoryReturnWork = null;
+    factoryInboundHistory = null;
+    factoryDailyActiveTab = "out";
+    $("factoryInboundHistoryForm")?.reset();
+    $("factoryInboundHistoryList")?.replaceChildren();
+    if ($("factoryInboundHistoryStatus")) $("factoryInboundHistoryStatus").textContent = "";
     $("factoryReturnScanAlert")?.classList.add("hidden");
     if ($("factoryReturnScanDetail")) $("factoryReturnScanDetail").textContent = "";
     if ($("factoryPendingWashReturnSearch")) $("factoryPendingWashReturnSearch").value = "";
@@ -8156,13 +8162,13 @@ function factoryOutboundBatchLabel(batch) {
   return `第 ${batch.sequence} 批 · ${factoryDailyTime(batch.firstScannedAt)} · ${batch.scans.length} 件${batch.legacy ? "（历史记录）" : ""}`;
 }
 
-function factoryDailyGroups(scanType, batchKey = "") {
+function factoryDailyGroups(scanType, batchKey = "", { records = factoryDailyScans, groupByBatch = true } = {}) {
   const groups = new Map();
-  factoryDailyScans
+  records
     .filter((record) => record.scan_type === scanType && (!batchKey || factoryDailyBatchKey(record) === batchKey))
     .forEach((record) => {
       const recordBatchKey = factoryDailyBatchKey(record);
-      const key = `${recordBatchKey}:${factoryDailyOrderKey(record)}`;
+      const key = groupByBatch ? `${recordBatchKey}:${factoryDailyOrderKey(record)}` : factoryDailyOrderKey(record);
       if (!groups.has(key)) {
         groups.set(key, {
           key,
@@ -8186,7 +8192,7 @@ function factoryDailyGroups(scanType, batchKey = "") {
 function factoryDailyTime(value) {
   const date = parseDate(value);
   return date
-    ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
+    ? date.toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
     : "";
 }
 
@@ -8254,7 +8260,7 @@ function updateFactoryOutboundSelectionUi() {
 }
 
 function switchFactoryDailyTab(tabName = "out") {
-  factoryDailyActiveTab = tabName === "in" ? "in" : "out";
+  factoryDailyActiveTab = ["in", "history"].includes(tabName) ? tabName : "out";
   document.querySelectorAll("[data-factory-daily-tab]").forEach((button) => {
     const active = button.dataset.factoryDailyTab === factoryDailyActiveTab;
     button.setAttribute("aria-selected", String(active));
@@ -8263,6 +8269,66 @@ function switchFactoryDailyTab(tabName = "out") {
   document.querySelectorAll("[data-factory-daily-view]").forEach((panel) => {
     panel.classList.toggle("hidden", panel.dataset.factoryDailyView !== factoryDailyActiveTab);
   });
+}
+
+async function loadFactoryInboundHistory({ refresh = false } = {}) {
+  const dateInput = $("factoryInboundHistoryDate");
+  const list = $("factoryInboundHistoryList");
+  const summary = $("factoryInboundHistoryStatus");
+  if (!dateInput || !list || !summary || !sb || !currentUser || !canUseCurrentPage()) return;
+  const date = dateInput.value;
+  if (!date || !dateInput.checkValidity()) {
+    summary.textContent = "请选择有效的入库日期。";
+    list.replaceChildren();
+    return;
+  }
+  const client = sb;
+  const userId = currentUser.id;
+  let load = factoryInboundHistory;
+  if (refresh || load?.date !== date || load.client !== client || load.userId !== userId || load.error) {
+    const start = new Date(date + "T00:00:00+08:00").toISOString();
+    const end = new Date(Date.parse(start) + 24 * HOUR_MS).toISOString();
+    const promise = loadRowsById(() => client.from("factory_scans")
+      .select("id,item_id,barcode,scan_type,created_at,order_items(id,order_id,barcode,product_name,spec,orders(id,order_no,customer_name,phone,school,campus,building))")
+      .eq("scan_type", "factory_in").gte("created_at", start).lt("created_at", end))
+      .then(({ data, error }) => {
+        const latest = new Map();
+        for (const row of data) {
+          const previous = latest.get(row.item_id);
+          if (!previous || Date.parse(row.created_at) >= Date.parse(previous.created_at)) {
+            latest.set(row.item_id, normalizeFactoryScanRecord(row));
+          }
+        }
+        return { scans: [...latest.values()], error };
+      });
+    load = { date, client, userId, promise };
+    factoryInboundHistory = load;
+  }
+  summary.textContent = "正在查询入库记录…";
+  list.replaceChildren();
+  const { scans, error } = await load.promise;
+  if (factoryInboundHistory !== load || sb !== client || currentUser?.id !== userId || dateInput.value !== date) return;
+  load.error = error;
+  if (error) {
+    summary.textContent = "入库记录读取失败，请重试。";
+    return;
+  }
+  const keyword = factorySearchTerm($("factoryInboundHistorySearch")?.value).toLowerCase();
+  const matching = scans.filter(({ barcode, item, order }) => !keyword || [
+    barcode, item.barcode, order.order_no, order.customer_name, order.phone,
+  ].some((field) => factorySearchTerm(field).toLowerCase().includes(keyword)));
+  const groups = factoryDailyGroups("factory_in", "", { records: matching, groupByBatch: false });
+  summary.textContent = date + " · " + groups.length + " 单 / " + matching.length + " 件";
+  list.innerHTML = groups.length ? groups.map((group) => renderFactoryDailyOrder(group)).join("")
+    : '<p class="hint">没有符合条件的入库记录。</p>';
+}
+
+function openFactoryInboundHistory() {
+  const input = $("factoryInboundHistoryDate");
+  if (!input) return;
+  input.max = formatDateTime(new Date()).slice(0, 10);
+  if (!input.value) input.value = formatDateTime(new Date(Date.now() - 24 * HOUR_MS)).slice(0, 10);
+  loadFactoryInboundHistory();
 }
 
 function renderFactoryDailyLists() {
@@ -9814,7 +9880,17 @@ function bindEvents() {
   });
   on("factoryExceptionPrevPage", "click", () => changeFactoryExceptionPage(-1));
   on("factoryExceptionNextPage", "click", () => changeFactoryExceptionPage(1));
-  on("refreshFactoryDailyBtn", "click", loadFactoryDailyScans);
+  on("refreshFactoryDailyBtn", "click", () => {
+    if (factoryDailyActiveTab === "history") return loadFactoryInboundHistory({ refresh: true });
+    return loadFactoryDailyScans();
+  });
+  on("factoryInboundHistoryForm", "submit", (event) => {
+    event.preventDefault();
+    loadFactoryInboundHistory();
+  });
+  on("factoryInboundHistoryDate", "change", () => {
+    loadFactoryInboundHistory();
+  });
   on("factoryOutboundBatchSelect", "change", () => selectFactoryOutboundBatch($("factoryOutboundBatchSelect")?.value || ""));
   on("factoryDailyCollapseBtn", "click", () => toggleFactoryDailyPanel());
   on("factoryItemSearch", "input", renderFactoryPendingItems);
@@ -10000,7 +10076,10 @@ function bindEvents() {
     const uploadOrderPhotosBtn = event.target.closest("[data-upload-order-photos]");
     if (uploadOrderPhotosBtn) uploadOrderPhotosFromDialog(uploadOrderPhotosBtn.dataset.uploadOrderPhotos);
     const factoryDailyTab = event.target.closest("[data-factory-daily-tab]");
-    if (factoryDailyTab) switchFactoryDailyTab(factoryDailyTab.dataset.factoryDailyTab);
+    if (factoryDailyTab) {
+      switchFactoryDailyTab(factoryDailyTab.dataset.factoryDailyTab);
+      if (factoryDailyActiveTab === "history") openFactoryInboundHistory();
+    }
     const settlementSaveBtn = event.target.closest("[data-save-settlement]");
     if (settlementSaveBtn) saveSettlementCategoryFromRow(settlementSaveBtn.dataset.saveSettlement);
     const selectLabelOrderBtn = event.target.closest("[data-select-label-order]");
@@ -10128,7 +10207,7 @@ function bindEvents() {
 
 if ("serviceWorker" in navigator) {
 navigator.serviceWorker
-    .register("./sw.js?v=123", { updateViaCache: "none" })
+    .register("./sw.js?v=124", { updateViaCache: "none" })
     .then((registration) => registration.update())
     .catch(() => {});
 }
