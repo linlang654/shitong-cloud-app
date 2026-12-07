@@ -46,6 +46,8 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const requestUrl = new URL(event.request.url);
+  const smartboardUrl = new URL("./smartboard/", self.registration.scope);
+  if (requestUrl.origin === smartboardUrl.origin && requestUrl.pathname.startsWith(smartboardUrl.pathname)) return;
   const isAppShellRequest = requestUrl.origin === self.location.origin && (
     event.request.mode === "navigate"
     || requestUrl.pathname.endsWith(".html")
