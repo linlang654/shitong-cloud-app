@@ -2201,9 +2201,31 @@ button.danger,
   color: var(--muted);
 }
 
-.exception-customer-heading > strong {
+.exception-customer-heading [data-exception-customer-count] {
   flex-shrink: 0;
   color: #9a3412;
+}
+
+.exception-customer-heading .exception-customer-tools,
+.exception-photo-result {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.exception-photo-result {
+  padding: 6px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.exception-photo-result button,
+.exception-customer-tools button {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 13px;
 }
 
 .exception-ticket-card.urgent {

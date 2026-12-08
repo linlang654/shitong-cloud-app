@@ -4045,15 +4045,26 @@ function groupExceptionTickets(tickets) {
   return [...groups.values()];
 }
 
+function exceptionEvidencePaths(ticket) {
+  return ticket.evidencePaths || (Array.isArray(ticket.evidence_paths) ? ticket.evidence_paths : []);
+}
+
 function renderExceptionTicketGroups(tickets, emptyMessage = "暂无工单") {
-  return groupExceptionTickets(tickets).map((group) => `
+  return groupExceptionTickets(tickets).map((group) => {
+    const hasPhotos = group.tickets.some((ticket) => exceptionEvidencePaths(ticket).length);
+    return `
     <section class="exception-customer-group" data-exception-customer-group>
       <header class="exception-customer-heading">
         <div><strong>${escapeHtml([...group.names].join(" / ") || "未知客户")}</strong><span>${escapeHtml(group.phone || "未填写联系电话")}</span></div>
-        <strong data-exception-customer-count>${group.tickets.length} 单</strong>
+        <div class="exception-customer-tools">
+          ${hasPhotos ? '<button type="button" class="ghost" data-copy-exception-photos>复制全部图片</button>' : ""}
+          <strong data-exception-customer-count>${group.tickets.length} 单</strong>
+        </div>
       </header>
+      ${hasPhotos ? '<div class="exception-photo-result hidden" data-exception-photo-result><span role="status" aria-live="polite"></span><button class="ghost hidden" type="button" data-download-exception-photos>下载合图</button></div>' : ""}
       <div class="card-list">${group.tickets.map(renderExceptionTicketCard).join("")}</div>
-    </section>`).join("") || `<p class="hint empty-state">${escapeHtml(emptyMessage)}</p>`;
+    </section>`;
+  }).join("") || `<p class="hint empty-state">${escapeHtml(emptyMessage)}</p>`;
 }
 
 function applyExceptionSearch() {
@@ -4108,10 +4119,16 @@ function applyExceptionSearch() {
       if (match) matches += 1;
     }
     for (const customer of group.querySelectorAll("[data-exception-customer-group]")) {
-      const customerMatches = [...customer.querySelectorAll("[data-exception-search]")]
-        .filter(matchesFilters).length;
-      customer.classList.toggle("hidden", searching && !customerMatches);
-      customer.querySelector("[data-exception-customer-count]").textContent = `${customerMatches} 单`;
+      const visibleCards = [...customer.querySelectorAll("[data-exception-search]")].filter(matchesFilters);
+      customer.classList.toggle("hidden", searching && !visibleCards.length);
+      customer.querySelector("[data-exception-customer-count]").textContent = `${visibleCards.length} 单`;
+      const copyPhotos = customer.querySelector("[data-copy-exception-photos]");
+      copyPhotos?.classList?.toggle("hidden", !visibleCards.some((card) => Number(card.dataset.exceptionPhotoCount)));
+      const photoDownload = exceptionPhotoDownloads.get(customer);
+      if (photoDownload && !photoDownload.isCurrent()) {
+        exceptionPhotoDownloads.delete(customer);
+        customer.querySelector("[data-exception-photo-result]")?.classList.add("hidden");
+      }
     }
     totalMatches += matches;
     group.classList.toggle("hidden", (searching || Boolean(group.dataset?.exceptionArchive)) && !matches);
@@ -4165,7 +4182,7 @@ function renderExceptionTicketCard(ticket) {
     : "未认领";
   const evidenceKey = `exception-ticket-${ticket.id}`;
   const evidenceUrls = ticket.evidenceUrls || [];
-  const evidencePaths = ticket.evidencePaths || (Array.isArray(ticket.evidence_paths) ? ticket.evidence_paths : []);
+  const evidencePaths = exceptionEvidencePaths(ticket);
   const ticketId = escapeHtml(ticket.id);
   const canConclude = !resolved && (!toFactory || ticket.factory_progress === "replied");
   const canStart = !resolved && !toFactory;
@@ -4183,7 +4200,7 @@ function renderExceptionTicketCard(ticket) {
   ]);
   if (evidenceUrls.length) imagePreviewMap.set(evidenceKey, evidenceUrls);
   return `
-    <article class="task-card exception-ticket-card ${ticket.priority === "紧急" ? "urgent" : ""}" data-exception-ticket="${ticket.id}" data-exception-ticket-status="${escapeHtml(ticket.status)}" data-exception-assignee="${escapeHtml(ticket.assignee_id || "")}" data-exception-handling="${decision}" data-exception-target="${toFactory ? "factory" : "customer_service"}" data-exception-factory-progress="${escapeHtml(ticket.factory_progress || "")}" ${exceptionDateAttributes(ticket)} data-exception-search="${escapeHtml(searchable)}">
+    <article class="task-card exception-ticket-card ${ticket.priority === "紧急" ? "urgent" : ""}" data-exception-ticket="${ticketId}" data-exception-photo-count="${evidencePaths.length}" data-exception-ticket-status="${escapeHtml(ticket.status)}" data-exception-assignee="${escapeHtml(ticket.assignee_id || "")}" data-exception-handling="${decision}" data-exception-target="${toFactory ? "factory" : "customer_service"}" data-exception-factory-progress="${escapeHtml(ticket.factory_progress || "")}" ${exceptionDateAttributes(ticket)} data-exception-search="${escapeHtml(searchable)}">
       <div class="card-head">
         <div><h3>${escapeHtml(ticket.ticket_type)}${ticket.priority === "紧急" ? '<span class="urgent-label">紧急</span>' : ""}</h3><p class="hint">${escapeHtml(order.customer_name || "未知客户")} · ${escapeHtml(order.phone || "")} · ${escapeHtml(barcode)}</p></div>
         <span class="ticket-status ${exceptionStatusClass(ticket.status)}">${escapeHtml(toFactory ? factoryWorkStageLabel(ticket) : ticket.status)}</span>
@@ -4215,7 +4232,7 @@ function renderExceptionTicketCard(ticket) {
 async function loadExceptionTicketEvidence(ticketId) {
   const ticket = currentExceptionTickets.find((row) => row.id === ticketId);
   if (!ticket || ticket.evidenceLoaded || ticket.evidenceLoading) return;
-  const paths = ticket.evidencePaths || (Array.isArray(ticket.evidence_paths) ? ticket.evidence_paths : []);
+  const paths = exceptionEvidencePaths(ticket);
   if (!paths.length) return;
   ticket.evidenceLoading = true;
   const card = document.querySelector(`[data-exception-ticket="${ticketId}"]`);
@@ -4224,6 +4241,7 @@ async function loadExceptionTicketEvidence(ticketId) {
     const { data, error } = await sb.storage.from("exception-evidence").createSignedUrls(paths, 60 * 60);
     if (error) throw error;
     ticket.evidenceUrls = (data || []).map((entry) => entry.signedUrl).filter(Boolean);
+    ticket.evidenceExpiresAt = Date.now() + 55 * 60 * 1000;
     if (!ticket.evidenceUrls.length) throw new Error("没有获取到照片链接");
     ticket.evidenceLoaded = true;
     ticket.evidenceLoadError = "";
@@ -4237,6 +4255,151 @@ async function loadExceptionTicketEvidence(ticketId) {
       applyExceptionSearch();
     }
   }
+}
+
+const exceptionPhotoDownloads = new WeakMap();
+
+function visibleExceptionPhotoTickets(group) {
+  const tickets = new Map(currentExceptionTickets.map((ticket) => [ticket.id, ticket]));
+  return Array.from(group.querySelectorAll("[data-exception-ticket]:not(.hidden)"),
+    (card) => tickets.get(card.dataset.exceptionTicket)).filter(Boolean);
+}
+
+function uniqueExceptionPhotoPaths(tickets) {
+  return [...new Set(tickets.flatMap(exceptionEvidencePaths).filter(Boolean))];
+}
+
+async function exceptionPhotoSheetUrls(client, tickets, paths) {
+  const urls = new Map();
+  for (const ticket of tickets) {
+    const ticketPaths = exceptionEvidencePaths(ticket);
+    if (ticket.evidenceExpiresAt > Date.now() && ticket.evidenceUrls?.length === ticketPaths.length) {
+      ticketPaths.forEach((path, index) => urls.set(path, ticket.evidenceUrls[index]));
+    }
+  }
+  const missing = paths.filter((path) => !urls.get(path));
+  if (missing.length) {
+    const { data, error } = await client.storage.from("exception-evidence").createSignedUrls(missing, 60 * 60);
+    if (error) throw new Error("照片链接读取失败，请重试。");
+    for (const entry of data || []) if (entry.signedUrl) urls.set(entry.path, entry.signedUrl);
+  }
+  if (paths.some((path) => !urls.get(path))) throw new Error("有照片无法读取，请重试。");
+  return paths.map((path) => urls.get(path));
+}
+
+async function exceptionPhotoBitmap(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("有照片下载失败，请重试。");
+  const blob = await response.blob();
+  if (typeof createImageBitmap === "function") return createImageBitmap(blob);
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    return await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = objectUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function createExceptionPhotoSheet(urls, isCurrent) {
+  const columns = Math.min(4, Math.ceil(Math.sqrt(urls.length)));
+  const rows = Math.ceil(urls.length / columns);
+  const cell = Math.max(1, Math.min(960, Math.floor(3600 / Math.max(rows, columns))));
+  const gap = Math.floor(cell / 60);
+  const canvas = document.createElement("canvas");
+  canvas.width = columns * cell;
+  canvas.height = rows * cell;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("无法生成合图，请重试。");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  let next = 0;
+  let failure;
+  async function drawPhotos() {
+    while (!failure && next < urls.length && isCurrent()) {
+      const index = next++;
+      try {
+        const image = await exceptionPhotoBitmap(urls[index]);
+        try {
+          if (!isCurrent()) return;
+          const scale = Math.min(1, (cell - 2 * gap) / image.width, (cell - 2 * gap) / image.height);
+          const width = image.width * scale;
+          const height = image.height * scale;
+          const x = (index % columns) * cell + (cell - width) / 2;
+          const y = Math.floor(index / columns) * cell + (cell - height) / 2;
+          context.drawImage(image, x, y, width, height);
+        } finally {
+          image.close?.();
+        }
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(2, urls.length) }, drawPhotos));
+  if (failure) throw failure;
+  if (!isCurrent()) throw new Error("当前工单已变化，请重新复制。");
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob || !isCurrent()) throw new Error("无法生成合图，请重试。");
+  return blob;
+}
+
+async function copyExceptionGroupPhotos(button) {
+  if (APP_MODE !== "admin" || currentProfile?.role !== "admin" || button.disabled) return;
+  const group = button.closest("[data-exception-customer-group]");
+  const result = group?.querySelector("[data-exception-photo-result]");
+  if (!result || !sb || !currentUser) return;
+  const client = sb;
+  const userId = currentUser.id;
+  const tickets = visibleExceptionPhotoTickets(group);
+  const paths = uniqueExceptionPhotoPaths(tickets);
+  if (!paths.length) return;
+  const signature = JSON.stringify(paths);
+  const isCurrent = () => sb === client && currentUser?.id === userId && group.isConnected &&
+    !group.closest(".hidden") && JSON.stringify(uniqueExceptionPhotoPaths(visibleExceptionPhotoTickets(group))) === signature;
+  const status = result.querySelector('[role="status"]');
+  const download = result.querySelector("[data-download-exception-photos]");
+  exceptionPhotoDownloads.delete(group);
+  download.classList.add("hidden");
+  result.classList.remove("hidden");
+  button.disabled = true;
+  status.textContent = `正在合并 ${paths.length} 张图片…`;
+  const png = Promise.resolve().then(async () =>
+    createExceptionPhotoSheet(await exceptionPhotoSheetUrls(client, tickets, paths), isCurrent));
+  try {
+    if (typeof ClipboardItem !== "function" || !navigator.clipboard?.write) throw new Error("无法访问剪贴板");
+    // Start the clipboard write within the click, before awaiting any photo requests.
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    if (isCurrent()) status.textContent = `已复制 ${paths.length} 张图片的合图，粘贴即可发送。`;
+  } catch {
+    try {
+      const blob = await png;
+      if (!isCurrent()) return;
+      exceptionPhotoDownloads.set(group, { blob, isCurrent });
+      status.textContent = `已合并 ${paths.length} 张图片，可下载后发送。`;
+      download.classList.remove("hidden");
+    } catch {
+      if (isCurrent()) status.textContent = "有照片读取失败，请重试。";
+    }
+  } finally {
+    button.disabled = false;
+    if (!isCurrent()) result.classList.add("hidden");
+  }
+}
+
+function downloadExceptionGroupPhotos(button) {
+  const result = exceptionPhotoDownloads.get(button.closest("[data-exception-customer-group]"));
+  if (!result?.isCurrent()) return;
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(result.blob);
+  link.href = url;
+  link.download = "异常工单照片.png";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function bindTicketPhotoPicker(inputId, selectionId) {
@@ -10722,6 +10885,16 @@ function bindEvents() {
     if (claimExceptionBtn) claimExceptionTicket(claimExceptionBtn.dataset.claimExceptionTicket);
     const copyExceptionBtn = event.target.closest("[data-copy-exception-message]");
     if (copyExceptionBtn) copyExceptionCustomerMessage(copyExceptionBtn);
+    const copyExceptionPhotos = event.target.closest("[data-copy-exception-photos]");
+    if (copyExceptionPhotos) {
+      void copyExceptionGroupPhotos(copyExceptionPhotos);
+      return;
+    }
+    const downloadExceptionPhotos = event.target.closest("[data-download-exception-photos]");
+    if (downloadExceptionPhotos) {
+      downloadExceptionGroupPhotos(downloadExceptionPhotos);
+      return;
+    }
     const scheduleRetryBtn = event.target.closest("[data-schedule-retry-item]");
     if (scheduleRetryBtn) scheduleRetryPickupFromUi(scheduleRetryBtn.dataset.scheduleRetryItem, scheduleRetryBtn.dataset.retryOrder, scheduleRetryBtn.dataset.retryTicket || null);
     const exceptionEvidenceBtn = event.target.closest("[data-exception-evidence-single]");
