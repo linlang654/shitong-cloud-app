@@ -7,10 +7,10 @@ const vm = require('node:vm');
 const source = readFileSync(join(__dirname, '../app.js'), 'utf8');
 const startup = source.lastIndexOf('\nif ("serviceWorker" in navigator)');
 
-function setup() {
+function setup({ activeFirst = false } = {}) {
   const nodes = new Map();
   const node = (id) => {
-    if (!nodes.has(id)) nodes.set(id, { value: '', innerHTML: '', addEventListener() {}, setAttribute() {}, classList: { toggle() {} } });
+    if (!nodes.has(id)) nodes.set(id, { value: '', innerHTML: '', addEventListener(event, handler) { this[event] = handler; }, setAttribute() {}, classList: { toggle() {}, add() {} } });
     return nodes.get(id);
   };
   const context = vm.createContext({
@@ -18,7 +18,8 @@ function setup() {
     document: { getElementById: node, querySelector: () => null },
   });
   const run = (code) => vm.runInContext(code, context);
-  run(source.slice(0, startup));
+  const code = source.slice(0, startup);
+  run(activeFirst ? code.replace(/const LAUNDRY_PERFORMANCE_READS_ENABLED = [^;]+/, 'const LAUNDRY_PERFORMANCE_READS_ENABLED = true') : code);
   return { context, run, node };
 }
 
@@ -88,6 +89,86 @@ test('load keeps urgent customer groups first, tickets adjacent, and closed tick
   assert.deepEqual([...history.matchAll(/data-exception-ticket="([^"]+)"/g)].map((match) => match[1]), ['a-closed-new', 'a-closed-old', 'b-closed']);
   assert.equal((open.match(/data-exception-customer-group/g) || []).length, 3);
   assert.match(open, /data-exception-match-count>4 单/);
+});
+
+test('opening and filtering admin exception history loads only the relevant closed queue', async () => {
+  const s = setup({ activeFirst: true });
+  const requests = [];
+  const records = [
+    ticket('open', '13800000001', { target_team: 'customer_service' }),
+    ticket('mine', '13800000002', { target_team: 'customer_service', status: '已解决', assignee_id: 'staff', resolved_at: '2026-11-22T08:00:00Z' }),
+    ticket('other', '13800000002', { target_team: 'customer_service', status: '已解决', assignee_id: 'other', resolved_at: '2026-11-22T08:00:00Z' }),
+    ticket('factory', '13800000001', { target_team: 'factory', status: '已关闭' }),
+  ];
+  s.context.client = {
+    from(table) {
+      const args = { table };
+      const filtered = () => records.filter((row) => (!args.status || args.status.includes(row.status))
+        && (!args.queue || row.target_team === args.queue));
+      return {
+        select() { return this; },
+        or() { return this; },
+        in(key, values) { assert.equal(key, 'status'); args.status = [...values]; return this; },
+        eq(key, value) { assert.equal(key, 'target_team'); args.queue = value; return this; },
+        read() {
+          requests.push({ kind: 'rows', ...args });
+          return { data: table === 'orders' ? [] : filtered() };
+        },
+        then(resolve) {
+          requests.push({ kind: 'count', ...args });
+          return resolve({ count: filtered().length });
+        },
+      };
+    },
+  };
+  s.run(`
+    sb = client; currentUser = { id: 'staff' };
+    isWashLabelBusinessProject = () => true;
+    detectExceptionTicketSchemaAvailability = async () => { exceptionTicketSchemaAvailable = true; };
+    loadRowsById = async (createQuery) => createQuery().read();
+  `);
+  const details = ['customer_service', 'factory'].map((queue) => {
+    const section = s.node('adminExceptionHistory-' + queue);
+    const content = { innerHTML: '' };
+    const count = {};
+    const cards = records.filter((row) => row.target_team === queue && row.status !== '待客服').map((row) => ({
+      classList: { toggle() {} },
+      dataset: { exceptionSearch: row.id, exceptionAssignee: row.assignee_id, exceptionResolved: row.resolved_at,
+        exceptionTicketStatus: row.status },
+    }));
+    Object.assign(section, {
+      content, count, open: false, tagName: 'DETAILS', dataset: { adminExceptionQueue: queue, exceptionArchive: queue },
+      querySelector: (selector) => selector === '[data-exception-archive-content]' ? content : count,
+      querySelectorAll: (selector) => selector === '[data-exception-search]' && content.innerHTML.includes('data-exception-ticket') ? cards : [],
+    });
+    return section;
+  });
+  s.node('adminExceptions').querySelectorAll = () => details;
+  await s.context.loadExceptions();
+  assert.deepEqual(requests.filter(({ table, kind }) => table === 'exception_tickets' && kind === 'rows'), [
+    { kind: 'rows', table: 'exception_tickets', status: ['待客服', '待客户', '处理中'] },
+  ]);
+  assert.equal(details[0].count.textContent, 2);
+  assert.equal(details[1].count.textContent, 1);
+  assert.match(s.node('adminExceptions').innerHTML, /data-exception-ticket="open"/);
+  assert.equal(details[0].content.innerHTML, '');
+
+  s.node('exceptionOwnerFilter').value = 'mine';
+  s.node('exceptionDateField').value = 'resolved_at';
+  s.node('exceptionDateStart').value = '2026-11-22';
+  s.context.applyExceptionSearch();
+  await s.run('adminExceptionArchive.queues.customer_service.pending');
+  assert.equal(s.node('exceptionSearchResult').textContent, '找到 1 条记录');
+  assert.equal(details[0].count.textContent, 1);
+  assert.ok(details[0].open);
+  assert.match(details[0].content.innerHTML, /data-exception-customer-count>2 单/);
+  assert.equal(details[1].content.innerHTML, '');
+
+  details[1].open = true;
+  details[1].toggle({ currentTarget: details[1] });
+  await s.run('adminExceptionArchive.queues.factory.pending');
+  assert.match(details[1].content.innerHTML, /data-exception-ticket="factory"/);
+  assert.deepEqual(requests.filter(({ table, kind, queue }) => table === 'exception_tickets' && kind === 'rows' && queue).map(({ queue }) => queue), ['customer_service', 'factory']);
 });
 
 test('search hides empty customer groups, updates visible counts, and restores them when cleared', () => {

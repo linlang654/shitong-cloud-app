@@ -16,16 +16,23 @@ function ticket(i, extra = {}) {
     order_items: { barcode: `261123${String(i).padStart(3, '0')}`, product_name: '羽绒服', spec: '厚款1件', item_status: '已入厂' }, ...extra };
 }
 
-function setup(data = [], mode = 'factory') {
+function setup(data = [], mode = 'factory', mobileSummary) {
   const nodes = new Map(), calls = [], images = [];
   let failure, signedCalls = 0, waitForData;
   const node = (id) => {
+    const attributes = new Map();
     if (!nodes.has(id)) nodes.set(id, { value: '', innerHTML: '', dataset: {}, disabled: false,
       classList: { toggle(_name, hidden) { this.hidden = hidden; } },
-      setAttribute() {}, addEventListener() {}, showModal() { this.open = true; }, close() { this.open = false; } });
+      setAttribute(key, value) { attributes.set(key, value); }, getAttribute(key) { return attributes.get(key); },
+      addEventListener() {}, showModal() { this.open = true; }, close() { this.open = false; } });
     return nodes.get(id);
   };
   const client = {
+    async rpc(name) {
+      assert.equal(name, 'read_laundry_factory_exception_counts');
+      calls.push({ rpc: name });
+      return { data: mobileSummary };
+    },
     from(table) {
       assert.equal(table, 'exception_tickets');
       const filters = [];
@@ -35,14 +42,29 @@ function setup(data = [], mode = 'factory') {
         eq(key, value) { filters.push([key, value]); return this; },
         or(value) { orFilter = value; calls.push({ or: value }); return this; },
         in(key, values) { filters.push([key, values]); return this; },
+        not(key, op, value) {
+          assert.equal(op, 'in');
+          filters.push([key, value.slice(1, -1).split(','), true]);
+          return this;
+        },
         order() { return this; }, limit() { return this; },
         gt(_key, value) { offset = value; return this; },
         async then(resolve, reject) {
           try {
             if (waitForData) await waitForData;
-            if (!head) assert.equal(orFilter, 'source.eq.工厂端,target_team.eq.factory');
+            if (!head && !mobileSummary) assert.equal(orFilter, 'source.eq.工厂端,target_team.eq.factory');
+            const open = (row) => ['待客服', '待客户', '处理中'].includes(row.status);
+            const matchesScope = (row) => {
+              if (orFilter.startsWith('and(source.eq.工厂端')) {
+                return row.target_team === 'factory' ? row.factory_progress !== 'replied' : row.source === '工厂端';
+              }
+              if (orFilter.startsWith('factory_progress.eq.replied')) return row.factory_progress === 'replied' || !open(row);
+              return true;
+            };
             const filtered = data.filter((row) => (head || row.source === '工厂端' || row.target_team === 'factory')
-              && filters.every(([key,value]) => Array.isArray(value) ? value.includes(row[key]) : (row[key] ?? (key === 'target_team' ? 'customer_service' : undefined)) === value));
+              && matchesScope(row)
+              && filters.every(([key, value, negated]) => Array.isArray(value)
+                ? value.includes(row[key]) !== Boolean(negated) : (row[key] ?? (key === 'target_team' ? 'customer_service' : undefined)) === value));
             if (failure) return resolve({ error: new Error(failure) });
             if (head) return resolve({ count: filters.some(([key,value]) => key === 'target_team' && value === 'factory') ? filtered.length : filtered.filter((row) => row.customer_reply || row.resolution).length });
             resolve({ data: filtered.filter((row) => !offset || row.id > offset).slice(0, 300) });
@@ -57,10 +79,12 @@ function setup(data = [], mode = 'factory') {
     } },
   };
   const context = vm.createContext({ URL, URLSearchParams, console, client, images, setTimeout, clearTimeout,
+    matchMedia: mobileSummary ? () => ({ matches: true }) : undefined,
     window: { location: { search: '' } }, document: { body: { dataset: { appMode: mode } }, getElementById: node },
   });
   const run = (code) => vm.runInContext(code, context);
-  run(source.slice(0, startup));
+  const app = source.slice(0, startup);
+  run(mobileSummary ? app.replace(/const LAUNDRY_PERFORMANCE_READS_ENABLED = [^;]+/, "const LAUNDRY_PERFORMANCE_READS_ENABLED = true") : app);
   run(`sb = client; currentUser = {id:'factory-user'}; currentProfile = {id:'factory-user',role:'factory'};
     exceptionTicketSchemaAvailable = true; showImagePreview = (key) => images.push(key);`);
   return { context, run, node, calls, images, signedCalls: () => signedCalls,
@@ -79,6 +103,42 @@ test('factory list reads beyond one page, keeps only factory reports, and render
   assert.equal(s.signedCalls(), 0);
   s.context.changeFactoryExceptionPage(1);
   assert.match(s.node('factoryExceptionPageInfo').textContent, /2 \/ 36/);
+});
+
+test('mobile factory opens the active queues alone and loads only the selected history with global counts', async () => {
+  const activeFactory = ticket(1, { source: '后台', target_team: 'factory', factory_progress: 'processing', description: '等工厂核对' });
+  const activeReported = ticket(2, { description: '等客服核对' });
+  const repliedFactory = ticket(3, {
+    source: '后台', target_team: 'factory', factory_progress: 'replied', status: '处理中', factory_reply: '已有工厂结论',
+  });
+  const past = Array.from({ length: 550 }, (_, index) => ticket(index + 10, {
+    status: '已解决', customer_reply: index === 4 ? '历史唯一样例' : '同意清洗',
+  }));
+  const s = setup([activeFactory, activeReported, repliedFactory, ...past], 'factory', {
+    total: 553, pending: 3, work: 1, reported: 1, feedback: 550,
+  });
+  s.node('factoryExceptionDialog').open = true;
+  s.context.setFactoryExceptionMobileQueue('received');
+  await s.context.loadFactoryExceptionTickets();
+  assert.equal(s.run('factoryExceptionRows.length'), 2);
+  assert.match(s.node('factoryExceptionSummary').textContent, /共 553 条.*待工厂 1 条.*客服已反馈 550 条/);
+  assert.match(s.node('factoryExceptionList').innerHTML, /等工厂核对/);
+  assert.doesNotMatch(s.node('factoryExceptionList').innerHTML, /等客服核对/);
+
+  s.context.setFactoryExceptionMobileQueue('sent');
+  s.context.filterFactoryExceptions();
+  assert.match(s.node('factoryExceptionList').innerHTML, /等客服核对/);
+  assert.equal(s.calls.filter((call) => call.rpc).length, 1);
+
+  s.node('factoryExceptionHistoryToggle').setAttribute('aria-pressed', 'true');
+  s.context.filterFactoryExceptions();
+  await s.context.loadFactoryExceptionTickets();
+  assert.equal(s.run('factoryExceptionRows.length'), 550);
+  assert.match(s.node('factoryExceptionPageInfo').textContent, /550 条 · 1 \/ 28 页/);
+  s.node('factoryExceptionSearch').value = '历史唯一样例';
+  s.context.filterFactoryExceptions();
+  assert.match(s.node('factoryExceptionPageInfo').textContent, /1 条/);
+  assert.match(s.node('factoryExceptionList').innerHTML, /历史唯一样例/);
 });
 
 test('feedback and status filters combine with keywords, replies are searchable, and resolution stays distinct', async () => {

@@ -173,6 +173,50 @@ test('a refresh after a write waits for an older refresh and reads again', async
   assert.deepEqual(s.calls, ['read', 'read']);
 });
 
+test('admin overview starts before optional setup requests complete', async () => {
+  const s = setup();
+  let release;
+  s.context.settingsRead = new Promise((resolve) => { release = resolve; });
+  s.run(`
+    canUseCurrentPage = () => true;
+    loadRecognitionRules = detectSettlementSchemaAvailability = detectWashAdjustmentSchemaAvailability =
+      detectExceptionTicketSchemaAvailability = detectRetryPickupSchemaAvailability = loadSettlementCatalog = () => settingsRead;
+    loadStats = async () => calls.push('stats');
+    loadAdmin = async () => calls.push('overview');
+  `);
+  const refreshing = s.context.refreshAll();
+  assert.deepEqual(s.calls, ['stats', 'overview']);
+  release();
+  await refreshing;
+});
+
+test('scoped water-label reads preserve the batch and metadata across cursor pages', async () => {
+  const s = setup();
+  const requests = [];
+  const items = Array.from({ length: 1001 }, (_, index) => ({
+    id: `item-${index}`, barcode: String(index), item_status: '已取件',
+    orders: { id: 'order', pay_time: '2026-11-12T08:55:00Z' },
+  }));
+  s.context.client.rpc = async (name, params) => {
+    assert.equal(name, 'read_laundry_label_batch');
+    requests.push(structuredClone(params));
+    return { data: {
+      batch_date: '2026-11-10',
+      batch_dates: params.p_after ? null : ['2026-11-10', '2026-11-09'],
+      print_counts: params.p_after ? null : { 'print-batch': 4 },
+      rows: params.p_after ? items.slice(1000) : items.slice(0, 1000),
+    } };
+  };
+  const result = await s.context.readWashLabelScope(s.context.client, '');
+  assert.deepEqual(requests, [
+    { p_batch_date: null, p_after: null },
+    { p_batch_date: '2026-11-10', p_after: 'item-999' },
+  ]);
+  assert.equal(result.rows.length, 1001);
+  assert.ok(result.rows.every((row) => row.batch_date === '2026-11-10'));
+  assert.equal(result.scope.printCounts['print-batch'], 4);
+});
+
 test('label loads deduplicate requests and discard results after logout', async () => {
   const s = setup();
   let finish;

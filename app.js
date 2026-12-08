@@ -30,9 +30,9 @@ const CLOSED_ORDER_STATUSES = ["已送达", "已退单", "已完结"];
 const RECENT_ORDER_LIMIT = 500;
 const ORDER_MANAGEMENT_PAGE_SIZE = 50;
 const LABEL_PAGE_SIZE = 50;
-const LAUNDRY_PERFORMANCE_WRITES_ENABLED = false;
+const LAUNDRY_PERFORMANCE_WRITES_ENABLED = Number(APP_BUILD) >= 127;
 const FACTORY_SCAN_COMMIT_CHUNK_SIZE = 50;
-const LAUNDRY_PERFORMANCE_READS_ENABLED = false;
+const LAUNDRY_PERFORMANCE_READS_ENABLED = Number(APP_BUILD) >= 127;
 const naturalTextCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 const ORDER_MANAGEMENT_SELECT = "*, order_items(id,barcode,item_status,product_name,spec)";
 const APP_MODE = document.body?.dataset.appMode || new URLSearchParams(window.location.search).get("page") || "admin";
@@ -210,6 +210,7 @@ const courierReturnProofFiles = new Map();
 let currentExceptionRows = [];
 let currentExceptionTickets = [];
 let exceptionLoadVersion = 0;
+let adminExceptionArchive;
 let exceptionSearchOffsetObserver = null;
 let exceptionActionMessage = "";
 let exceptionTicketSchemaAvailable = null;
@@ -3701,6 +3702,73 @@ async function updateOrderItemStatus(itemId, orderId, barcode, status, selectEle
   }
 }
 
+const ADMIN_EXCEPTION_TICKET_FIELDS = "*, orders(id,order_no,customer_name,phone,school,campus,building,address), order_items(id,barcode,product_name,spec,item_status,wash_decision), assignee:profiles!exception_tickets_assignee_id_fkey(id,name)";
+const CLOSED_EXCEPTION_STATUSES = ["已解决", "已关闭"];
+
+function adminExceptionArchiveIsCurrent(archive) {
+  return archive && adminExceptionArchive === archive && archive.client === sb && archive.userId === currentUser?.id;
+}
+
+function adminExceptionArchiveQuery(client, queue, fields, options) {
+  return client.from("exception_tickets").select(fields, options)
+    .in("status", CLOSED_EXCEPTION_STATUSES).eq("target_team", queue);
+}
+
+function renderAdminExceptionArchive(queue, rows, archive) {
+  const title = queue === "factory" ? "工厂已结案" : "已结案工单";
+  if (!archive && !rows.length) return "";
+  const lazyAttributes = archive ? `id="adminExceptionHistory-${queue}" data-exception-archive="${queue}"` : "";
+  return `<details class="exception-legacy-section" data-exception-search-group data-admin-exception-queue="${queue}" ${lazyAttributes}>
+    <summary><span><strong>${title}</strong></span><b data-exception-match-count>${archive ? "—" : rows.length}</b></summary>
+    <div class="card-list" ${archive ? "data-exception-archive-content" : ""}>${archive ? "" : renderExceptionTicketGroups(rows)}</div>
+  </details>`;
+}
+
+async function loadAdminExceptionArchiveCount(archive, queue) {
+  const { count, error } = await adminExceptionArchiveQuery(archive.client, queue, "id", { count: "exact", head: true });
+  if (!adminExceptionArchiveIsCurrent(archive) || error || archive.queues[queue].loaded) return;
+  archive.queues[queue].count = count;
+  const details = $("adminExceptionHistory-" + queue);
+  const countLabel = details?.querySelector("[data-exception-match-count]");
+  if (countLabel) countLabel.textContent = count ?? "—";
+  if (count === 0) details?.classList.add("hidden");
+}
+
+function loadAdminExceptionArchive(archive, queue) {
+  if (!adminExceptionArchiveIsCurrent(archive)) return;
+  const work = archive.queues[queue];
+  if (work.loaded || work.pending) return work.pending;
+  const content = $("adminExceptionHistory-" + queue)?.querySelector("[data-exception-archive-content]");
+  if (!content) return;
+  work.error = false;
+  content.innerHTML = '<p class="hint" role="status">正在读取已结案工单…</p>';
+  work.pending = (async () => {
+    const result = await loadRowsById(() => adminExceptionArchiveQuery(archive.client, queue, ADMIN_EXCEPTION_TICKET_FIELDS));
+    if (!adminExceptionArchiveIsCurrent(archive)) return;
+    work.pending = null;
+    if (result.error) {
+      work.error = true;
+      content.innerHTML = '<button class="ghost" type="button">历史工单读取失败，点击重试</button>';
+      content.querySelector("button")?.addEventListener("click", () => loadAdminExceptionArchive(archive, queue));
+    } else {
+      const currentIds = new Set(currentExceptionTickets.map(({ id }) => id));
+      const closed = hydrateExceptionTicketEvidence(result.data)
+        .filter(({ id }) => !currentIds.has(id))
+        .sort(compareClosedExceptionTickets);
+      currentExceptionTickets.push(...closed);
+      work.loaded = true;
+      work.count = closed.length;
+      content.innerHTML = renderExceptionTicketGroups(closed);
+    }
+    applyExceptionSearch();
+  })();
+  return work.pending;
+}
+
+function compareClosedExceptionTickets(left, right) {
+  return new Date(right.resolved_at || right.updated_at || 0) - new Date(left.resolved_at || left.updated_at || 0);
+}
+
 async function loadExceptions() {
   if (!sb) return;
   const client = sb;
@@ -3709,15 +3777,21 @@ async function loadExceptions() {
   await Promise.all([detectExceptionTicketSchemaAvailability(), recognitionRulesLoad?.client === client && recognitionRulesLoad.userId === userId
     ? recognitionRulesLoad.promise : undefined]);
   if (version !== exceptionLoadVersion || client !== sb || userId !== currentUser?.id) return;
+  const activeFirst = LAUNDRY_PERFORMANCE_READS_ENABLED && exceptionTicketSchemaAvailable && isWashLabelBusinessProject();
   const [legacyResult, ticketResult] = await Promise.all([
     loadRowsById(() => client.from("orders").select("*, order_items(barcode)").or("exception_note.neq.,school.eq.学校未识别,campus.eq.校区未识别,building.eq.楼栋未识别,order_status.eq.异常,order_status.eq.未找到")),
     exceptionTicketSchemaAvailable
-      ? loadRowsById(() => client.from("exception_tickets").select("*, orders(id,order_no,customer_name,phone,school,campus,building,address), order_items(id,barcode,product_name,spec,item_status,wash_decision), assignee:profiles!exception_tickets_assignee_id_fkey(id,name)"))
+      ? loadRowsById(() => {
+        const query = client.from("exception_tickets").select(ADMIN_EXCEPTION_TICKET_FIELDS);
+        return activeFirst ? query.in("status", EXCEPTION_OPEN_STATUSES) : query;
+      })
       : Promise.resolve({ data: [], error: null }),
   ]);
   if (version !== exceptionLoadVersion || client !== sb || userId !== currentUser?.id) return;
   if (legacyResult.error) return setMessage("adminExceptions", legacyResult.error.message, "warn");
   if (ticketResult.error) return setMessage("adminExceptions", ticketResult.error.message, "warn");
+  const archive = activeFirst ? { client, userId, queues: { customer_service: {}, factory: {} } } : null;
+  adminExceptionArchive = archive;
   currentExceptionRows = legacyResult.data.sort((left, right) => new Date(right.created_at || 0) - new Date(left.created_at || 0));
   currentExceptionTickets = hydrateExceptionTicketEvidence(ticketResult.data || []);
   const quickConfirmCount = currentExceptionRows.filter((order) => {
@@ -3735,7 +3809,7 @@ async function loadExceptions() {
       || new Date(left.created_at || 0) - new Date(right.created_at || 0));
   const closedTickets = currentExceptionTickets
     .filter((ticket) => !EXCEPTION_OPEN_STATUSES.includes(ticket.status))
-    .sort((left, right) => new Date(right.resolved_at || right.updated_at || 0) - new Date(left.resolved_at || left.updated_at || 0));
+    .sort(compareClosedExceptionTickets);
   const customerTickets = openTickets.filter((ticket) => ticket.target_team !== "factory");
   const factoryTickets = openTickets.filter((ticket) => ticket.target_team === "factory");
   const customerHistory = closedTickets.filter((ticket) => ticket.target_team !== "factory");
@@ -3803,12 +3877,12 @@ async function loadExceptions() {
         </div>
         <div class="card-list">${currentExceptionRows.map(renderExceptionCard).join("") || '<p class="hint">暂无地址或历史异常</p>'}</div>
       </details>
-      ${customerHistory.length ? `<details class="exception-legacy-section" data-exception-search-group data-admin-exception-queue="customer_service"><summary><span><strong>已结案工单</strong></span><b data-exception-match-count>${customerHistory.length}</b></summary><div class="card-list">${renderExceptionTicketGroups(customerHistory)}</div></details>` : ""}
+      ${renderAdminExceptionArchive("customer_service", customerHistory, archive)}
       <section class="exception-worklist" aria-labelledby="factoryExceptionWorklistTitle" data-exception-search-group data-admin-exception-queue="factory">
         <div class="section-heading compact-heading"><h3 id="factoryExceptionWorklistTitle">工厂待处理 / 待后台确认</h3><strong data-exception-match-count>${factoryTickets.length} 单</strong></div>
         <div class="card-list">${renderExceptionTicketGroups(factoryTickets, "暂无工厂待处理或待确认工单")}</div>
       </section>
-      ${factoryHistory.length ? `<details class="exception-legacy-section" data-exception-search-group data-admin-exception-queue="factory"><summary><span><strong>工厂已结案</strong></span><b data-exception-match-count>${factoryHistory.length}</b></summary><div class="card-list">${renderExceptionTicketGroups(factoryHistory)}</div></details>` : ""}
+      ${renderAdminExceptionArchive("factory", factoryHistory, archive)}
     </section>`;
   updateExceptionSearchOffset();
   on("exceptionSearch", "input", applyExceptionSearch);
@@ -3819,6 +3893,14 @@ async function loadExceptions() {
   on("exceptionTargetFilter", "change", applyExceptionSearch);
   on("exceptionCustomerQueue", "click", () => selectAdminExceptionQueue(false));
   on("exceptionFactoryQueue", "click", () => selectAdminExceptionQueue(true));
+  if (archive) {
+    for (const queue of Object.keys(archive.queues)) {
+      on("adminExceptionHistory-" + queue, "toggle", (event) => {
+        if (event.currentTarget.open) void loadAdminExceptionArchive(archive, queue);
+      });
+      void loadAdminExceptionArchiveCount(archive, queue).catch(console.warn);
+    }
+  }
   on("clearExceptionFilters", "click", () => {
     $("exceptionSearch").value = $("exceptionStatusFilter").value = $("exceptionOwnerFilter").value = $("exceptionDecisionFilter").value = "";
     clearExceptionDateFilters("exception");
@@ -3990,6 +4072,12 @@ function applyExceptionSearch() {
   $("exceptionFactoryStageFilter")?.classList?.toggle("hidden", !factoryQueue);
   const target = $("exceptionTargetFilter")?.value || "";
   const searching = terms.length > 0 || Boolean(statusFilter) || mine || Boolean(decision) || dateFilter.active || Boolean(target);
+  const archive = adminExceptionArchiveIsCurrent(adminExceptionArchive) ? adminExceptionArchive : null;
+  const includesArchive = !target && !dateFilter.invalid && (!statusFilter || CLOSED_EXCEPTION_STATUSES.includes(statusFilter));
+  const archiveWork = archive?.queues[queue];
+  if (searching && includesArchive && archiveWork && !archiveWork.error && archiveWork.count !== 0) {
+    void loadAdminExceptionArchive(archive, queue);
+  }
   const matchesFactoryProgress = (card) => {
     if (!target) return true;
     if (target !== "factory_waiting" && target !== "factory_replied") return card.dataset.exceptionTarget === target;
@@ -4008,6 +4096,11 @@ function applyExceptionSearch() {
       group.classList.toggle("hidden", true);
       continue;
     }
+    if (group.dataset?.exceptionArchive && archiveWork && !archiveWork.loaded) {
+      group.classList.toggle("hidden", archiveWork.count === 0 || (searching && !includesArchive));
+      group.querySelector("[data-exception-match-count]").textContent = archiveWork.count ?? "—";
+      continue;
+    }
     let matches = 0;
     for (const card of group.querySelectorAll("[data-exception-search]")) {
       const match = matchesFilters(card);
@@ -4021,7 +4114,7 @@ function applyExceptionSearch() {
       customer.querySelector("[data-exception-customer-count]").textContent = `${customerMatches} 单`;
     }
     totalMatches += matches;
-    group.classList.toggle("hidden", searching && !matches);
+    group.classList.toggle("hidden", (searching || Boolean(group.dataset?.exceptionArchive)) && !matches);
     const isDetails = group.tagName === "DETAILS";
     group.querySelector("[data-exception-match-count]").textContent = isDetails ? matches : `${matches} 单`;
     if (isDetails && searching && matches && !group.open) {
@@ -4033,7 +4126,10 @@ function applyExceptionSearch() {
     }
   }
   result.classList.toggle("hidden", !searching);
-  result.textContent = dateFilter.invalid ? "日期范围有误，请调整后查看结果。" : totalMatches ? `找到 ${totalMatches} 条记录` : "未找到匹配的工单或地址异常。";
+  result.textContent = dateFilter.invalid ? "日期范围有误，请调整后查看结果。"
+    : includesArchive && archiveWork?.pending ? "正在查找已结案工单…"
+    : includesArchive && archiveWork?.error ? `已找到 ${totalMatches} 条，结案工单读取失败，可展开后重试。`
+    : totalMatches ? `找到 ${totalMatches} 条记录` : "未找到匹配的工单或地址异常。";
 }
 
 function relationOne(value) {
@@ -7986,6 +8082,12 @@ function usesFactoryMobileExceptionLayout() {
   return Boolean($("factoryExceptionNeedsWork") && globalThis.matchMedia?.("(max-width: 760px)").matches);
 }
 
+function factoryExceptionReadScope() {
+  if (!LAUNDRY_PERFORMANCE_READS_ENABLED || !isWashLabelBusinessProject() || !usesFactoryMobileExceptionLayout()) return "all";
+  if ($("factoryExceptionHistoryToggle")?.getAttribute("aria-pressed") !== "true") return "active";
+  return $("factoryExceptionNeedsWork")?.getAttribute("aria-pressed") === "true" ? "received-history" : "sent-history";
+}
+
 function setFactoryExceptionMobileQueue(queue) {
   $("factoryExceptionNeedsWork")?.setAttribute("aria-pressed", String(queue === "received"));
   $("factoryExceptionReported")?.setAttribute("aria-pressed", String(queue === "sent"));
@@ -8115,7 +8217,8 @@ async function performFactoryWorkAction(context, message, files = []) {
       if (context.client !== sb || context.userId !== currentUser?.id) return;
       await loadFactoryExceptionTickets();
       if (context.client === sb && context.userId === currentUser?.id
-          && factoryExceptionRows.some((row) => row.id === context.ticket.id && row.factory_progress === expected)) {
+          && (factoryExceptionRows.some((row) => row.id === context.ticket.id && row.factory_progress === expected)
+            || (context.action === "reply" && factoryExceptionContext?.scope === "active"))) {
         setMessage("factoryExceptionMessage", context.action === "reply" ? "处理结果已提交，等待后台确认。" : "已开始处理，请完成后填写处理结果。");
       }
     }
@@ -8206,20 +8309,35 @@ async function openFactoryExceptionDialog() {
   await loadFactoryExceptionTickets();
 }
 
+function factoryExceptionQuery(client, scope) {
+  const query = client.from("exception_tickets")
+    .select("id,order_id,item_id,barcode,ticket_type,description,proposed_solution,customer_reply,resolution,handling_decision,target_team,factory_progress,factory_reply,factory_handler_id,factory_replied_at,evidence_paths,status,priority,source,created_at,updated_at,resolved_at,orders(id,order_no,customer_name,phone,school,campus,building),order_items(id,barcode,product_name,spec,item_status,wash_decision)");
+  const openStatuses = `(${EXCEPTION_OPEN_STATUSES.join(",")})`;
+  if (scope === "active") return query.in("status", EXCEPTION_OPEN_STATUSES)
+    .or("and(source.eq.工厂端,target_team.eq.customer_service),and(target_team.eq.factory,factory_progress.neq.replied)");
+  if (scope === "received-history") return query.eq("target_team", "factory")
+    .or(`factory_progress.eq.replied,status.not.in.${openStatuses}`);
+  if (scope === "sent-history") return query.eq("source", "工厂端").eq("target_team", "customer_service")
+    .not("status", "in", openStatuses);
+  return query.or("source.eq.工厂端,target_team.eq.factory");
+}
+
 async function loadFactoryExceptionTickets() {
   if (!canViewFactoryExceptions()) return;
   const client = sb, userId = currentUser.id;
-  if (factoryExceptionLoad?.client === client && factoryExceptionLoad.userId === userId) return factoryExceptionLoad.promise;
+  const scope = factoryExceptionReadScope();
+  if (factoryExceptionLoad?.client === client && factoryExceptionLoad.userId === userId && factoryExceptionLoad.scope === scope) return factoryExceptionLoad.promise;
   if (factoryExceptionContext?.client !== client || factoryExceptionContext.userId !== userId) {
     factoryExceptionRows = [];
     factoryExceptionLoaded = false;
     factoryExceptionPage = 0;
-    factoryExceptionContext = { client, userId };
+    factoryExceptionContext = { client, userId, scope: null };
     renderFactoryExceptionTickets();
   }
-  const request = { client, userId, version: ++factoryExceptionLoadVersion };
+  const request = { client, userId, scope, version: ++factoryExceptionLoadVersion };
   factoryExceptionLoad = request;
-  const isCurrent = () => client === sb && userId === currentUser?.id && request.version === factoryExceptionLoadVersion;
+  const isCurrent = () => client === sb && userId === currentUser?.id && request.version === factoryExceptionLoadVersion
+    && scope === factoryExceptionReadScope();
   if ($("refreshFactoryExceptionsBtn")) $("refreshFactoryExceptionsBtn").disabled = true;
   setMessage("factoryExceptionMessage", "正在读取最新工单与客服反馈…");
   request.promise = (async () => {
@@ -8227,11 +8345,18 @@ async function loadFactoryExceptionTickets() {
       await detectExceptionTicketSchemaAvailability(exceptionTicketSchemaAvailable === false);
       if (!isCurrent()) return;
       if (!exceptionTicketSchemaAvailable) throw new Error(exceptionTicketSchemaError || "工单暂时无法读取，请点击刷新重试。");
-      const result = await loadRowsById(() => client.from("exception_tickets")
-        .select("id,order_id,item_id,barcode,ticket_type,description,proposed_solution,customer_reply,resolution,handling_decision,target_team,factory_progress,factory_reply,factory_handler_id,factory_replied_at,evidence_paths,status,priority,source,created_at,updated_at,resolved_at,orders(id,order_no,customer_name,phone,school,campus,building),order_items(id,barcode,product_name,spec,item_status,wash_decision)")
-        .or("source.eq.工厂端,target_team.eq.factory"));
+      let [result, summary] = await Promise.all([
+        loadRowsById(() => factoryExceptionQuery(client, scope)),
+        scope === "all" ? null : client.rpc("read_laundry_factory_exception_counts"),
+      ]);
+      if (!isCurrent()) return;
+      if (["PGRST202", "42883"].includes(summary?.error?.code)) {
+        result = await loadRowsById(() => factoryExceptionQuery(client, "all"));
+        summary = null;
+      }
       if (!isCurrent()) return;
       if (result.error) throw result.error;
+      if (summary?.error) throw summary.error;
       const previous = new Map(factoryExceptionRows.map((row) => [row.id, row]));
       factoryExceptionRows = hydrateExceptionTicketEvidence((result.data || []).filter((row) => row.source === "工厂端" || row.target_team === "factory")).map((ticket) => {
         const order = relationOne(ticket.orders), item = relationOne(ticket.order_items), cached = previous.get(ticket.id);
@@ -8247,20 +8372,26 @@ async function loadFactoryExceptionTickets() {
       }).sort((left, right) => Number(factoryWorkNeedsAction(right)) - Number(factoryWorkNeedsAction(left))
         || Number(right.priority === "紧急") - Number(left.priority === "紧急") || right.updatedMs - left.updatedMs || compareNaturalText(left.id, right.id));
       factoryExceptionLoaded = true;
+      factoryExceptionContext.scope = scope;
       factoryExceptionBadgeVersion += 1;
-      const feedback = factoryExceptionRows.filter(factoryTicketHasFeedback).length;
-      const pending = factoryExceptionRows.filter((ticket) => EXCEPTION_OPEN_STATUSES.includes(ticket.status)).length;
-      const work = factoryExceptionRows.filter(factoryWorkNeedsAction).length;
+      const { total, feedback, pending, work, reported } = summary?.data || {
+        total: factoryExceptionRows.length,
+        feedback: factoryExceptionRows.filter(factoryTicketHasFeedback).length,
+        pending: factoryExceptionRows.filter((ticket) => EXCEPTION_OPEN_STATUSES.includes(ticket.status)).length,
+        work: factoryExceptionRows.filter(factoryWorkNeedsAction).length,
+        reported: factoryExceptionRows.filter(factoryReportedIsOpen).length,
+      };
       setFactoryExceptionBadge(feedback);
       setFactoryWorkBadge(work);
       if ($("factoryExceptionNeedsWorkCount")) $("factoryExceptionNeedsWorkCount").textContent = String(work);
-      if ($("factoryExceptionReportedCount")) $("factoryExceptionReportedCount").textContent = String(factoryExceptionRows.filter(factoryReportedIsOpen).length);
-      if ($("factoryExceptionSummary")) $("factoryExceptionSummary").textContent = `共 ${factoryExceptionRows.length} 条 · 待工厂 ${work} 条 · 未结案 ${pending} 条 · 客服已反馈 ${feedback} 条`;
+      if ($("factoryExceptionReportedCount")) $("factoryExceptionReportedCount").textContent = String(reported);
+      if ($("factoryExceptionSummary")) $("factoryExceptionSummary").textContent = `共 ${total} 条 · 待工厂 ${work} 条 · 未结案 ${pending} 条 · 客服已反馈 ${feedback} 条`;
       renderFactoryExceptionTickets();
       setMessage("factoryExceptionMessage", `已更新 ${formatDateTime(new Date(), true)}`, "factory-exception-updated");
     } catch (error) {
       if (!isCurrent()) return;
-      setMessage("factoryExceptionMessage", `读取最新反馈失败。${error.message || error}${factoryExceptionLoaded ? " 以下保留上次读取的记录。" : " 请点击刷新重试。"}`, "warn");
+      const retained = factoryExceptionLoaded && factoryExceptionContext?.scope === scope;
+      setMessage("factoryExceptionMessage", `读取最新反馈失败。${error.message || error}${retained ? " 以下保留上次读取的记录。" : " 请点击刷新重试。"}`, "warn");
       setFactoryExceptionBadge(null);
       setFactoryWorkBadge(null);
     } finally {
@@ -8304,8 +8435,11 @@ function renderFactoryExceptionTickets() {
   }
   const status = statusFilter?.value || "";
   updateExceptionDateHint("factoryException", dateFilter);
+  const displayReady = factoryExceptionLoaded &&
+    (!factoryExceptionContext?.scope || factoryExceptionContext.scope === factoryExceptionReadScope());
+  const loadedRows = displayReady ? factoryExceptionRows : [];
   const barcodeQuery = terms.length === 1 && /^\d{4,}$/.test(terms[0]) ? terms[0] : "";
-  const barcodeMatches = barcodeQuery ? factoryExceptionRows.filter((ticket) => {
+  const barcodeMatches = barcodeQuery ? loadedRows.filter((ticket) => {
     const barcode = factoryExceptionBarcode(ticket);
     return barcode === barcodeQuery || (barcodeQuery.length === 4 && /^\d{5,}$/.test(barcode) && barcode.endsWith(barcodeQuery));
   }) : [];
@@ -8315,7 +8449,7 @@ function renderFactoryExceptionTickets() {
     if (/^\d{9,10}$/.test(barcodeQuery)) return text(relationOne(ticket.orders).order_no) === barcodeQuery;
     return terms.every((term) => ticket.searchText.includes(term));
   };
-  const rows = factoryExceptionRows.filter((ticket) => factoryExceptionSubmission ? ticket.id === factoryExceptionSubmission.id
+  const rows = loadedRows.filter((ticket) => factoryExceptionSubmission ? ticket.id === factoryExceptionSubmission.id
     : matchesSearch(ticket)
     && factoryTicketMatchesHandling(ticket, decision)
     && exceptionMatchesDate(ticket, dateFilter)
@@ -8330,8 +8464,8 @@ function renderFactoryExceptionTickets() {
   const pages = Math.max(1, Math.ceil(rows.length / FACTORY_EXCEPTION_PAGE_SIZE));
   factoryExceptionPage = Math.min(Math.max(0, factoryExceptionPage), pages - 1);
   list.innerHTML = rows.slice(factoryExceptionPage * FACTORY_EXCEPTION_PAGE_SIZE, (factoryExceptionPage + 1) * FACTORY_EXCEPTION_PAGE_SIZE)
-    .map(renderFactoryExceptionCard).join("") || (factoryExceptionLoaded ? `<p class="hint factory-exception-empty">${dateFilter.invalid ? "日期范围有误，请调整后查看结果。" : "当前没有符合条件的工单。"}</p>` : "");
-  if ($("factoryExceptionPageInfo")) $("factoryExceptionPageInfo").textContent = factoryExceptionLoaded ? `${rows.length} 条 · ${factoryExceptionPage + 1} / ${pages} 页` : "";
+    .map(renderFactoryExceptionCard).join("") || (displayReady ? `<p class="hint factory-exception-empty">${dateFilter.invalid ? "日期范围有误，请调整后查看结果。" : "当前没有符合条件的工单。"}</p>` : "");
+  if ($("factoryExceptionPageInfo")) $("factoryExceptionPageInfo").textContent = displayReady ? `${rows.length} 条 · ${factoryExceptionPage + 1} / ${pages} 页` : "";
   if ($("factoryExceptionPrevPage")) $("factoryExceptionPrevPage").disabled = factoryExceptionPage === 0;
   if ($("factoryExceptionNextPage")) $("factoryExceptionNextPage").disabled = factoryExceptionPage >= pages - 1;
 }
@@ -8417,6 +8551,11 @@ function filterFactoryExceptions() {
   factoryExceptionPage = 0;
   renderFactoryExceptionTickets();
   if ($("factoryExceptionBody")) $("factoryExceptionBody").scrollTop = 0;
+  const scope = factoryExceptionReadScope();
+  if (LAUNDRY_PERFORMANCE_READS_ENABLED && $("factoryExceptionDialog")?.open
+      && (factoryExceptionContext?.scope !== scope || (factoryExceptionLoad && factoryExceptionLoad.scope !== scope))) {
+    void loadFactoryExceptionTickets();
+  }
 }
 
 function changeFactoryExceptionPage(delta) {

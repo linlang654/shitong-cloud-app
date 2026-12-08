@@ -61,7 +61,7 @@ function setup(tasks, failingTable, historyRpc) {
     console: { error: (...args) => errors.push(args) },
   });
   const app = source.slice(0, startup);
-  vm.runInContext(historyRpc ? app.replace("const LAUNDRY_PERFORMANCE_READS_ENABLED = false", "const LAUNDRY_PERFORMANCE_READS_ENABLED = true") : app, context);
+  vm.runInContext(historyRpc ? app.replace(/const LAUNDRY_PERFORMANCE_READS_ENABLED = [^;]+/, "const LAUNDRY_PERFORMANCE_READS_ENABLED = true") : app, context);
   vm.runInContext(`sb = client;
     currentUser = { id: 'courier' };
     retryPickupSchemaAvailable = true;
