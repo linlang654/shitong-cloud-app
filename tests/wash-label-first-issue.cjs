@@ -69,14 +69,23 @@ function setup(items, { date = '2026-11-10', issueError, original = false, creat
       }
       if (table === 'order_items') {
         return {
-          select: () => ({
-            order: () => ({ range: async (from, to) => ({ data: items.slice(from, to + 1) }) }),
-            in: async (key, keys) => {
-              assert.equal(key, 'source_key');
-              if (!original) throw new Error('Business imports must not send source keys in a GET URL');
-              return { data: items.filter((row) => keys.includes(row.source_key)) };
-            },
-          }),
+          select: () => {
+            let source = items;
+            const query = {
+              eq(column, value) {
+                assert.equal(column, 'wash_label_print_batch_id');
+                source = items.filter((row) => row[column] === value);
+                return query;
+              },
+              order: () => ({ range: async (from, to) => ({ data: source.slice(from, to + 1) }) }),
+              in: async (key, keys) => {
+                assert.equal(key, 'source_key');
+                if (!original) throw new Error('Business imports must not send source keys in a GET URL');
+                return { data: items.filter((row) => keys.includes(row.source_key)) };
+              },
+            };
+            return query;
+          },
           upsert: (payloads, options) => ({ select: async () => {
             itemWrites.push({ ...options, size: payloads.length });
             const data = [];
@@ -99,15 +108,13 @@ function setup(items, { date = '2026-11-10', issueError, original = false, creat
         };
       }
       if (table === 'pickup_tasks') return {
-        upsert: (payloads, options) => ({ select: async () => {
-          const data = [];
+        upsert: async (payloads, options) => {
           for (const payload of payloads) {
             if (options.ignoreDuplicates && importedPickups.has(payload.order_id)) continue;
             importedPickups.set(payload.order_id, { ...payload });
-            data.push(importedPickups.get(payload.order_id));
           }
-          return { data };
-        } }),
+          return { data: null };
+        },
       };
       if (table === 'status_logs') return { insert: async (rows) => { importLogs.push(...rows); return {}; } };
       assert.equal(table, 'orders');
@@ -174,7 +181,7 @@ function setup(items, { date = '2026-11-10', issueError, original = false, creat
   });
   const run = (code) => vm.runInContext(code, context);
   run(source.slice(0, startup));
-  run('sb = client; currentUser = { id: "staff" }; currentProfile = { role: "admin" };');
+  run('sb = client; currentUser = { id: "staff" }; currentProfile = { role: "admin" }; loadStats = async () => {}; loadAdmin = async () => {};');
   return {
     context, run, calls, downloads, alerts, phones, node, itemWrites, importLogs,
     importedOrders, importedPickups, importBatchTotals, duplicateOrderLookups,

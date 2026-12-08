@@ -30,6 +30,9 @@ const CLOSED_ORDER_STATUSES = ["已送达", "已退单", "已完结"];
 const RECENT_ORDER_LIMIT = 500;
 const ORDER_MANAGEMENT_PAGE_SIZE = 50;
 const LABEL_PAGE_SIZE = 50;
+const LAUNDRY_PERFORMANCE_WRITES_ENABLED = false;
+const FACTORY_SCAN_COMMIT_CHUNK_SIZE = 50;
+const LAUNDRY_PERFORMANCE_READS_ENABLED = false;
 const naturalTextCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 const ORDER_MANAGEMENT_SELECT = "*, order_items(id,barcode,item_status,product_name,spec)";
 const APP_MODE = document.body?.dataset.appMode || new URLSearchParams(window.location.search).get("page") || "admin";
@@ -140,6 +143,7 @@ let factoryPendingView = "";
 let factoryOverdueFilter = "";
 let factoryOverdueExtraRows = [];
 let factoryOverdueReadFailed = false;
+let factoryOverduePending = false;
 let factoryItemLoadVersion = 0;
 let factoryReturnWork = null;
 let factoryOrderSearchRows = [];
@@ -212,6 +216,7 @@ let exceptionTicketSchemaAvailable = null;
 let exceptionTicketSchemaError = "";
 let exceptionTicketBusy = false;
 let exceptionTicketContext = null;
+const exceptionTicketUploadedPhotos = new WeakMap();
 let exceptionHandlingContext = null;
 let exceptionEvidencePreviewTimer = null;
 let retryPickupSchemaAvailable = null;
@@ -223,11 +228,13 @@ let settlementSchemaError = "";
 let washAdjustmentSchemaAvailable = null;
 let washAdjustmentSchemaError = "";
 let settlementCatalogAvailable = null;
+let settlementCatalogLoad;
 let settlementCatalogError = "";
 const settlementCatalogDraft = new Map();
 let settlementCatalogSearch = "";
 let settlementCatalogActiveOnly = true;
 let labelReviewRows = [];
+let labelLoadedScope = null;
 let labelRowsById = new Map();
 let activeWashAdjustmentRow = null;
 let activeWashAdjustmentSelect = null;
@@ -314,7 +321,23 @@ function normalizeSettlementCatalogRow(row, index = 0) {
 async function loadSettlementCatalog(force = false) {
   if (!sb) return false;
   if (!force && settlementCatalogAvailable !== null) return settlementCatalogAvailable;
-  const { data, error } = await sb.from("settlement_catalog").select("*").order("sort_order", { ascending: true }).order("label", { ascending: true });
+  const client = sb;
+  const userId = currentUser?.id;
+  if (settlementCatalogLoad?.client === client && settlementCatalogLoad.userId === userId) {
+    if (!force) return settlementCatalogLoad.promise;
+    await settlementCatalogLoad.promise;
+    if (sb !== client || currentUser?.id !== userId) return false;
+  }
+  const load = { client, userId };
+  load.promise = readSettlementCatalog(load);
+  settlementCatalogLoad = load;
+  try { return await load.promise; }
+  finally { if (settlementCatalogLoad === load) settlementCatalogLoad = null; }
+}
+
+async function readSettlementCatalog({ client, userId }) {
+  const { data, error } = await client.from("settlement_catalog").select("*").order("sort_order", { ascending: true }).order("label", { ascending: true });
+  if (sb !== client || currentUser?.id !== userId) return false;
   settlementCatalogAvailable = !error;
   settlementCatalogError = error?.message || "";
   if (error || !(data || []).length) {
@@ -637,7 +660,13 @@ async function initSupabase() {
     settlementCatalogAvailable = factoryScanBatchSchemaAvailable = null;
     sb = window.supabase.createClient(config.url, config.anonKey);
     setConnectionStatus("正在检查数据库连接…", "checking");
-    await refreshSession();
+    if (APP_MODE === "student") {
+      if ($("sessionLabel")) $("sessionLabel").textContent = "公开查询";
+      setConnectionStatus("数据库连接正常", "connected");
+      setAuthGate(false);
+    } else {
+      await refreshSession();
+    }
     if ($("deliveryProofState")) await loadDeliveryProof();
   } else {
     sb = null;
@@ -655,9 +684,11 @@ function requireClient() {
   return true;
 }
 
-async function refreshSession() {
+async function refreshSession(verifiedUser = null) {
   if (!sb) return;
-  const { data, error } = await sb.auth.getUser();
+  const client = sb;
+  const { data, error } = verifiedUser ? { data: { user: verifiedUser }, error: null } : await client.auth.getUser();
+  if (sb !== client) return;
   const missingSession = error && /session.*missing|auth session missing/i.test(error.message || "");
   if (error && !missingSession) {
     currentUser = null;
@@ -678,7 +709,9 @@ async function refreshSession() {
     setAuthGate(false);
     return;
   }
-  const result = await sb.from("profiles").select("*").eq("id", currentUser.id).maybeSingle();
+  const userId = currentUser.id;
+  const result = await client.from("profiles").select("id,name,role").eq("id", userId).maybeSingle();
+  if (sb !== client || currentUser?.id !== userId) return;
   currentProfile = result.data || null;
   if ($("sessionLabel")) $("sessionLabel").textContent = `${currentProfile?.name || currentUser.email} · ${currentProfile?.role || "未设置角色"}`;
   $("signOutBtn")?.classList.remove("hidden");
@@ -690,16 +723,18 @@ async function refreshSession() {
 
 async function login() {
   if (!requireClient()) return;
+  const client = sb;
   const identifier = text($("loginEmail").value);
   const password = $("loginPassword").value;
   if (!identifier || !password) return setMessage("authMessage", "请输入邮箱或用户名和密码。", "warn");
   const email = staffLoginEmail(identifier);
   if (!email) return setMessage("authMessage", "用户名请使用 3 至 32 位字母、数字、点、横线或下划线，并以字母开头。", "warn");
   setMessage("authMessage", "正在登录…");
-  const { error } = await sb.auth.signInWithPassword({ email, password });
+  const { data, error } = await client.auth.signInWithPassword({ email, password });
+  if (sb !== client) return;
   if (error) return setMessage("authMessage", `登录失败：${error.message}`, "warn");
   if ($("loginPassword")) $("loginPassword").value = "";
-  await refreshSession();
+  await refreshSession(data?.user);
 }
 
 function staffLoginEmail(identifier) {
@@ -1592,10 +1627,21 @@ function barcodePrefix(row, pickupDate) {
   return `${String(base.getFullYear()).slice(2)}${pad(base.getMonth() + 1)}${pad(base.getDate())}`;
 }
 
+let recognitionRulesLoad;
+
 async function loadRecognitionRules() {
   if (!sb || !currentUser) return;
-  const { data, error } = await sb.from("recognition_rules").select("*").order("created_at", { ascending: false });
-  recognitionRules = error ? [] : (data || []);
+  const client = sb;
+  const userId = currentUser.id;
+  if (recognitionRulesLoad?.client === client && recognitionRulesLoad.userId === userId) return recognitionRulesLoad.promise;
+  const load = { client, userId };
+  load.promise = (async () => {
+    const { data, error } = await client.from("recognition_rules").select("*").order("created_at", { ascending: false });
+    if (sb === client && currentUser?.id === userId) recognitionRules = error ? [] : (data || []);
+  })();
+  recognitionRulesLoad = load;
+  try { await load.promise; }
+  finally { if (recognitionRulesLoad === load) recognitionRulesLoad = null; }
 }
 
 async function loadBarcodeCounters(prefixes) {
@@ -1639,7 +1685,7 @@ async function requestWashLabelBarcodes(prefixes, rows) {
 function rowsToWorkItems(rows) {
   const valid = [];
   const seen = new Set();
-  fillSharedFields(rows).forEach((row) => {
+  rows.forEach((row) => {
     const orderNo = text(field(row, ["订单号", "订单编号"]));
     if (!orderNo || !paid(row) || refunded(row) || !isWashOrder(row)) return;
     const key = importKey(row);
@@ -1653,11 +1699,16 @@ function rowsToWorkItems(rows) {
     const pickupDate = calculatePickupDate(row);
     const packageSize = washPackageSize(row);
     const count = itemCount(row, packageSize);
+    const prefix = barcodePrefix(row, pickupDate);
     for (let index = 1; index <= count; index += 1) {
-      items.push({ row, dorm, pickupDate, index, prefix: barcodePrefix(row, pickupDate), extraPackageItem: packageSize > 0 && index > packageSize });
+      items.push({ row, dorm, pickupDate, index, prefix, extraPackageItem: packageSize > 0 && index > packageSize });
     }
   });
-  items.sort((a, b) => `${a.dorm.school}${a.dorm.campus}${a.dorm.building}`.localeCompare(`${b.dorm.school}${b.dorm.campus}${b.dorm.building}`, "zh-Hans-CN", { numeric: true }));
+  const buildingOrder = new Intl.Collator("zh-Hans-CN", { numeric: true });
+  items.sort((a, b) => buildingOrder.compare(
+    `${a.dorm.school}${a.dorm.campus}${a.dorm.building}`,
+    `${b.dorm.school}${b.dorm.campus}${b.dorm.building}`,
+  ));
   return items;
 }
 
@@ -1676,17 +1727,21 @@ function summarizeRecognition(workItems) {
 
 function diagnoseRows(rows) {
   const stats = { total: rows.length, paid: 0, refunded: 0, wash: 0, usable: 0, priceAdjustmentRows: 0, merchantCounts: {}, statusCounts: {}, nonWashSamples: [] };
-  fillSharedFields(rows).forEach((row) => {
+  rows.forEach((row) => {
     const status = text(field(row, ["状态", "订单状态"])) || "空状态";
     const merchant = text(field(row, ["所属商家", "商家", "门店"])) || "空商家";
+    const isPaid = paid(row);
+    const isRefunded = refunded(row);
+    const priceAdjustment = isPriceAdjustmentRow(row);
+    const wash = isWashOrder(row);
     stats.statusCounts[status] = (stats.statusCounts[status] || 0) + 1;
     stats.merchantCounts[merchant] = (stats.merchantCounts[merchant] || 0) + 1;
-    if (paid(row)) stats.paid += 1;
-    if (refunded(row)) stats.refunded += 1;
-    if (isPriceAdjustmentRow(row)) stats.priceAdjustmentRows += 1;
-    if (isWashOrder(row)) stats.wash += 1;
-    if (text(field(row, ["订单号", "订单编号"])) && paid(row) && !refunded(row) && isWashOrder(row)) stats.usable += 1;
-    if (paid(row) && !refunded(row) && !isPriceAdjustmentRow(row) && !isWashOrder(row) && stats.nonWashSamples.length < 5) {
+    if (isPaid) stats.paid += 1;
+    if (isRefunded) stats.refunded += 1;
+    if (priceAdjustment) stats.priceAdjustmentRows += 1;
+    if (wash) stats.wash += 1;
+    if (isPaid && !isRefunded && wash && text(field(row, ["订单号", "订单编号"]))) stats.usable += 1;
+    if (isPaid && !isRefunded && !priceAdjustment && !wash && stats.nonWashSamples.length < 5) {
       stats.nonWashSamples.push(`${merchant}｜${text(field(row, ["商品名称", "商品"]))}｜${text(field(row, ["规格", "规格名称"]))}`);
     }
   });
@@ -1723,22 +1778,34 @@ async function readWorkbook(file) {
   return workbook.SheetNames.flatMap((sheetName) => XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: "" }));
 }
 
+async function readImportRows(files) {
+  const rows = [];
+  for (const file of files) {
+    for (const row of await readWorkbook(file)) rows.push(row);
+  }
+  return fillSharedFields(rows);
+}
+
+let xlsxLoadPromise = null;
+
 function ensureXlsx() {
   if (window.XLSX) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector('script[data-xlsx-loader="true"]');
-    if (existing) {
-      existing.addEventListener("load", resolve, { once: true });
-      existing.addEventListener("error", () => reject(new Error("XLSX 组件加载失败，请确认 vendor/xlsx.full.min.js 已上传。")), { once: true });
-      return;
-    }
+  if (xlsxLoadPromise) return xlsxLoadPromise;
+  xlsxLoadPromise = new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "./vendor/xlsx.full.min.js";
-    script.dataset.xlsxLoader = "true";
-    script.onload = resolve;
-    script.onerror = () => reject(new Error("XLSX 组件加载失败，请确认 vendor/xlsx.full.min.js 已上传。"));
+    script.src = `./vendor/xlsx.full.min.js${APP_BUILD ? `?v=${encodeURIComponent(APP_BUILD)}` : ""}`;
+    const failed = () => {
+      script.remove();
+      reject(new Error("Excel 组件加载失败，请重试。"));
+    };
+    script.onload = () => window.XLSX ? resolve() : failed();
+    script.onerror = failed;
     document.head.appendChild(script);
+  }).catch((error) => {
+    xlsxLoadPromise = null;
+    throw error;
   });
+  return xlsxLoadPromise;
 }
 
 async function createImportBatch(files, stats) {
@@ -1776,11 +1843,11 @@ async function fetchExistingSourceKeys(sourceKeys) {
   return existing;
 }
 
-async function batchUpsert(tableName, rows, options = {}, size = 200) {
+async function batchUpsert(tableName, rows, options, size, columns) {
   const result = [];
   for (const group of chunkArray(rows, size)) {
     const query = sb.from(tableName).upsert(group, options);
-    const { data, error } = await query.select("*");
+    const { data, error } = await (columns ? query.select(columns) : query);
     if (error) throw error;
     result.push(...(data || []));
   }
@@ -1788,15 +1855,17 @@ async function batchUpsert(tableName, rows, options = {}, size = 200) {
 }
 
 async function importOrderRecords(payloads) {
-  const newOrders = await batchUpsert("orders", payloads, { onConflict: "order_no", ignoreDuplicates: true }, 120);
+  const columns = "id,order_no,order_status,pay_time,order_time,source";
+  const newOrders = await batchUpsert("orders", payloads, { onConflict: "order_no", ignoreDuplicates: true }, 120, columns);
   const orders = new Map(newOrders.map((order) => [order.order_no, order]));
   const existingNumbers = payloads.map((payload) => payload.order_no).filter((orderNo) => !orders.has(orderNo));
   // Only look up order numbers for conflicts. Keep these requests short even for large repeat imports.
-  for (const group of chunkArray(existingNumbers, 30)) {
-    const { data, error } = await sb.from("orders").select("id,order_no,order_status,pay_time,order_time,source")
-      .in("order_no", group);
-    if (error) throw error;
-    for (const order of data || []) orders.set(order.order_no, order);
+  for (const groups of chunkArray(chunkArray(existingNumbers, 30), 3)) {
+    const results = await Promise.all(groups.map((group) => sb.from("orders").select(columns).in("order_no", group)));
+    for (const { data, error } of results) {
+      if (error) throw error;
+      for (const order of data || []) orders.set(order.order_no, order);
+    }
   }
   if (orders.size !== payloads.length) throw new Error("部分已有订单无法读取，请刷新后重试导入。");
   return { newOrders, orders };
@@ -1996,12 +2065,13 @@ async function handleImport(event) {
   washOrderImportBusy = true;
   setMessage("adminImportStatus", "正在读取 Excel 并写入 Supabase...");
   try {
-    await detectSettlementSchemaAvailability(true);
     const deferBarcodes = isWashLabelBusinessProject();
-    if (deferBarcodes) await requestWashLabelBarcodes([], []);
-    await loadRecognitionRules();
-    const allRows = [];
-    for (const file of files) allRows.push(...await readWorkbook(file));
+    const [allRows] = await Promise.all([
+      readImportRows(files),
+      detectSettlementSchemaAvailability(true),
+      deferBarcodes ? requestWashLabelBarcodes([], []) : null,
+      loadRecognitionRules(),
+    ]);
     const diagnosis = diagnoseRows(allRows);
     const workItems = rowsToWorkItems(allRows);
     if (!workItems.length) {
@@ -2070,7 +2140,7 @@ async function handleImport(event) {
     const createdItemRows = itemPayloads.length ? await batchUpsert("order_items", itemPayloads, {
       onConflict: "source_key",
       ignoreDuplicates: true,
-    }, 200) : [];
+    }, 200, "id,order_id,source_key,barcode") : [];
     const logs = createdItemRows.map((item) => {
       const meta = itemMeta.get(item.source_key) || {};
       return {
@@ -2088,11 +2158,11 @@ async function handleImport(event) {
     const labelNotice = deferBarcodes && createdItems ? "请先导入同一取件日期的全部订单，再导出水洗标统一编号。" : "";
     const completedNotice = completedPackageOrders.size ? `其中 ${completedPackageOrders.size} 单已结束，按原有物品处理。` : "";
     await updateImportBatch(batch.id, newOrders.length, createdItems);
-    await refreshAll();
     $("adminImportStatus").innerHTML = renderImportDiagnosis(
       diagnosis,
       `导入完成：${orderCache.size} 个订单，新增 ${createdItems} 件物品，跳过重复 ${skippedItems} 件。新增订单 ${newOrders.length} 单，保留已有订单 ${orderCache.size - newOrders.length} 单。新增订单地址识别：自动通过 ${recognitionSummary.high} 单，快速确认 ${recognitionSummary.confirm} 单，需补充信息 ${recognitionSummary.review} 单。${completedNotice}${labelNotice}`,
     );
+    void Promise.allSettled([loadStats(), loadAdmin()]);
   } catch (error) {
     console.error(error);
     setMessage("adminImportStatus", `导入失败：${error.message || error}`, "warn");
@@ -2166,6 +2236,22 @@ async function insertLog({ orderId, itemId = null, barcode = "", status, note = 
   });
 }
 
+const unavailableLaundryWriteRpcs = new WeakMap();
+
+function canUseLaundryWriteRpcs() {
+  return LAUNDRY_PERFORMANCE_WRITES_ENABLED && isWashLabelBusinessProject();
+}
+
+async function laundryWriteRpc(client, name, args) {
+  if (!canUseLaundryWriteRpcs() || typeof client?.rpc !== "function" || unavailableLaundryWriteRpcs.get(client)?.has(name)) return null;
+  const result = await client.rpc(name, args);
+  if (result?.error?.code !== "PGRST202") return result;
+  let unavailable = unavailableLaundryWriteRpcs.get(client);
+  if (!unavailable) unavailableLaundryWriteRpcs.set(client, unavailable = new Set());
+  unavailable.add(name);
+  return null;
+}
+
 async function refreshAll({ reusePending = false } = {}) {
   if (!sb || APP_MODE === "student" || !currentUser || !canUseCurrentPage()) return;
   if (refreshLoad?.client === sb && refreshLoad.userId === currentUser.id) {
@@ -2179,62 +2265,72 @@ async function refreshAll({ reusePending = false } = {}) {
   const load = { client: sb, userId: currentUser.id };
   refreshLoad = load;
   load.promise = (async () => {
-    const retryReady = detectRetryPickupSchemaAvailability();
-    const courierReady = APP_MODE === "courier" ? loadCourierTasks({ retryReady }) : null;
-    await Promise.all([
-      APP_MODE === "admin" ? loadRecognitionRules() : Promise.resolve(),
-      detectSettlementSchemaAvailability(), detectWashAdjustmentSchemaAvailability(),
-      detectExceptionTicketSchemaAvailability(), retryReady, loadSettlementCatalog(true), courierReady,
+    const washReady = detectWashAdjustmentSchemaAvailability();
+    const exceptionReady = detectExceptionTicketSchemaAvailability();
+    if (APP_MODE === "courier") {
+      return Promise.all([loadCourierTasks({ retryReady: detectRetryPickupSchemaAvailability() }), washReady, exceptionReady]);
+    }
+    const settlementReady = detectSettlementSchemaAvailability();
+    const catalogReady = loadSettlementCatalog();
+    if (APP_MODE === "admin") {
+      const retryReady = detectRetryPickupSchemaAvailability();
+      const rulesReady = loadRecognitionRules();
+      return Promise.all([loadStats({ retryReady, exceptionReady }), loadAdmin(), rulesReady, washReady, settlementReady, catalogReady]);
+    }
+    $("barcodeInput")?.focus();
+    return Promise.all([
+      loadFactoryItems(), loadFactoryDailyScans(),
+      exceptionReady.then(() => {
+        if (sb !== load.client || currentUser?.id !== load.userId) return;
+        return $("factoryExceptionDialog")?.open ? loadFactoryExceptionTickets() : loadFactoryExceptionBadge();
+      }),
+      washReady, settlementReady, catalogReady,
     ]);
-    if (sb !== load.client || currentUser?.id !== load.userId) return;
-    const tasks = [];
-    if (APP_MODE === "admin") tasks.push(loadStats(), loadAdmin());
-    if (APP_MODE === "factory") tasks.push(loadFactoryItems(), loadFactoryDailyScans(), $("factoryExceptionDialog")?.open ? loadFactoryExceptionTickets() : loadFactoryExceptionBadge());
-    await Promise.all(tasks);
-    if (APP_MODE === "factory") $("barcodeInput")?.focus();
   })();
   try { await load.promise; }
   finally { if (refreshLoad === load) refreshLoad = null; }
 }
 
-async function loadStats() {
+let statsLoadVersion = 0;
+
+async function loadStats({ retryReady = detectRetryPickupSchemaAvailability(), exceptionReady = detectExceptionTicketSchemaAvailability() } = {}) {
   const client = sb;
   const userId = currentUser?.id;
+  const version = ++statsLoadVersion;
+  const isCurrent = () => sb === client && currentUser?.id === userId && version === statsLoadVersion;
+  const emptyCount = { count: 0, error: null };
   const allPendingPickupsQuery = Promise.all([
-    sb.from("pickup_tasks").select("id", { count: "exact", head: true }).in("status", [...PICKUP_OPEN_STATUSES]),
-    retryPickupSchemaAvailable
-      ? sb.from("pickup_retry_tasks").select("id", { count: "exact", head: true }).in("status", [...RETRY_PICKUP_OPEN_STATUSES])
-      : Promise.resolve({ count: 0, error: null }),
+    client.from("pickup_tasks").select("id", { count: "exact", head: true }).in("status", [...PICKUP_OPEN_STATUSES]),
+    Promise.resolve(retryReady).then(() => isCurrent() && retryPickupSchemaAvailable
+      ? client.from("pickup_retry_tasks").select("id", { count: "exact", head: true }).in("status", [...RETRY_PICKUP_OPEN_STATUSES])
+      : emptyCount),
   ]).then(([normal, retry]) => ({ count: (normal.count || 0) + (retry.count || 0), error: normal.error || retry.error }));
-  const exceptionTicketsQuery = exceptionTicketSchemaAvailable
-    ? sb.from("exception_tickets").select("id", { count: "exact", head: true }).in("status", EXCEPTION_OPEN_STATUSES)
-    : Promise.resolve({ count: 0, error: null });
-  const [pickupToday, pendingIn, pendingOut, pendingReturn, exceptions, exceptionTickets, overdue] = await Promise.all([
-    allPendingPickupsQuery,
-    sb.from("order_items").select("id", { count: "exact", head: true }).eq("item_status", "已取件"),
-    sb.from("order_items").select("id", { count: "exact", head: true }).in("item_status", ["已入厂", "清洗中"]),
-    sb.from("return_tasks").select("id", { count: "exact", head: true }).eq("status", "待送回"),
-    sb.from("orders").select("id", { count: "exact", head: true }).or(DASHBOARD_ORDER_EXCEPTION_MATCH),
-    exceptionTicketsQuery,
-    loadOrderOverdueSnapshot({ refresh: true }),
-  ]);
-  if (sb !== client || currentUser?.id !== userId) return;
-  const exceptionTotal = (exceptions.error ? 0 : exceptions.count || 0) + (exceptionTickets.error ? 0 : exceptionTickets.count || 0);
-  const dashboardValues = [
-    ["dashPickupToday", pickupToday],
-    ["dashPendingIn", pendingIn],
-    ["dashPendingOut", pendingOut],
-    ["dashPendingReturn", pendingReturn],
-    ["dashExceptions", { count: exceptionTotal, error: exceptions.error || exceptionTickets.error }],
-  ];
-  dashboardValues.forEach(([targetId, result]) => {
+  const exceptionCounts = Promise.all([
+    client.from("orders").select("id", { count: "exact", head: true }).or(DASHBOARD_ORDER_EXCEPTION_MATCH),
+    Promise.resolve(exceptionReady).then(() => isCurrent() && exceptionTicketSchemaAvailable
+      ? client.from("exception_tickets").select("id", { count: "exact", head: true }).in("status", EXCEPTION_OPEN_STATUSES)
+      : emptyCount),
+  ]).then(([orders, tickets]) => ({ count: (orders.count || 0) + (tickets.count || 0), error: orders.error || tickets.error }));
+  const counts = [
+    ["dashPickupToday", allPendingPickupsQuery],
+    ["dashPendingIn", client.from("order_items").select("id", { count: "exact", head: true }).eq("item_status", "已取件")],
+    ["dashPendingOut", client.from("order_items").select("id", { count: "exact", head: true }).in("item_status", ["已入厂", "清洗中"])],
+    ["dashPendingReturn", client.from("return_tasks").select("id", { count: "exact", head: true }).eq("status", "待送回")],
+    ["dashExceptions", exceptionCounts],
+  ].map(async ([targetId, query]) => {
+    const result = await query;
+    if (!isCurrent()) return;
     if ($(targetId)) $(targetId).textContent = result.error ? "—" : String(result.count || 0);
+    if (targetId === "dashExceptions") updateExceptionBadge(result.count || 0);
   });
-  updateExceptionBadge(exceptionTotal);
-  if ($("dashOverdue")) $("dashOverdue").textContent = overdue.error ? "—" : String(overdue.orders.size);
-  for (const [key, stage] of Object.entries(ORDER_OVERDUE_STAGES)) {
-    if ($(stage.countId)) $(stage.countId).textContent = overdue.error ? "—" : String(overdue.counts[key]);
-  }
+  const overdue = loadOrderOverdueSnapshot({ refresh: true }).then((result) => {
+    if (!isCurrent()) return;
+    if ($("dashOverdue")) $("dashOverdue").textContent = result.error ? "—" : String(result.orders.size);
+    for (const [key, stage] of Object.entries(ORDER_OVERDUE_STAGES)) {
+      if ($(stage.countId)) $(stage.countId).textContent = result.error ? "—" : String(result.counts[key]);
+    }
+  });
+  await Promise.all([...counts, overdue]);
 }
 
 function ensurePdfLib() {
@@ -2264,7 +2360,13 @@ async function loadAdminSection(sectionName) {
   if (sectionName === "orders") return loadOrderManagement();
   if (sectionName === "exceptions") return loadExceptions();
   if (sectionName === "batches") return loadBatches();
-  if (sectionName === "rules") return loadRules();
+  if (sectionName === "rules") {
+    const client = sb;
+    const userId = currentUser?.id;
+    if (recognitionRulesLoad?.client === client && recognitionRulesLoad.userId === userId) await recognitionRulesLoad.promise;
+    if (sb === client && currentUser?.id === userId) return loadRules();
+    return;
+  }
   if (sectionName === "labels") return loadLabels();
   if (sectionName === "reconciliation") return loadReconciliation();
   if (sectionName === "settings") return loadSystemSettings();
@@ -2272,7 +2374,12 @@ async function loadAdminSection(sectionName) {
 }
 
 async function loadAdminOverview() {
-  const { data, error } = await sb.from("orders").select("*, order_items(barcode,item_status,product_name,spec)").order("created_at", { ascending: false }).limit(20);
+  const client = sb;
+  const userId = currentUser?.id;
+  const { data, error } = await client.from("orders")
+    .select("id,order_no,customer_name,phone,school,campus,building,order_status,order_items(count)")
+    .order("created_at", { ascending: false }).limit(20);
+  if (sb !== client || currentUser?.id !== userId) return;
   if (error) return setMessage("adminRecentOrders", error.message, "warn");
   $("adminRecentOrders").innerHTML = `
     <section class="panel table-panel">
@@ -2287,7 +2394,7 @@ async function loadAdminOverview() {
               <td>${escapeHtml(order.phone)}</td>
               <td>${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</td>
               <td>${escapeHtml(order.order_status)}</td>
-              <td>${order.order_items?.length || 0}</td>
+              <td>${order.order_items?.[0]?.count || 0}</td>
               <td><button class="ghost small" type="button" data-detail="${order.id}">详情</button></td>
             </tr>
           `).join("") || '<tr><td colspan="7">暂无订单</td></tr>'}</tbody>
@@ -2493,7 +2600,7 @@ async function loadReconciliation(dateText = "") {
   const selectedDate = dateText || $("reconciliationDate")?.value || todayDate();
   $("adminReconciliation").innerHTML = '<section class="panel"><p class="hint">正在读取系统对账数据...</p></section>';
   const [summaryResult, recordsResult] = await Promise.allSettled([
-    loadReconciliationSummary(selectedDate),
+    Promise.all([loadSettlementCatalog(), detectSettlementSchemaAvailability()]).then(() => loadReconciliationSummary(selectedDate)),
     sb.from("daily_reconciliations").select("*,system_settlement_counts,actual_settlement_counts,system_other_details,system_total_cost,unconfirmed_count").order("reconcile_date", { ascending: false }).limit(60),
   ]);
   if (summaryResult.status === "rejected") {
@@ -2615,10 +2722,8 @@ async function saveReconciliation() {
   setMessage("reconciliationMessage", resultMessage, unconfirmedCount || mismatch ? "warn" : "success");
 }
 
-function formatDateTime(value, includeSeconds = false) {
-  const date = parseDate(value);
-  if (!date) return "";
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("zh-CN", {
+const dateTimeFormatters = [false, true].map((includeSeconds) =>
+  new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",
     year: "numeric",
     month: "2-digit",
@@ -2627,7 +2732,12 @@ function formatDateTime(value, includeSeconds = false) {
     minute: "2-digit",
     ...(includeSeconds ? { second: "2-digit" } : {}),
     hourCycle: "h23",
-  }).formatToParts(date).map((part) => [part.type, part.value]));
+  }));
+
+function formatDateTime(value, includeSeconds = false) {
+  const date = parseDate(value);
+  if (!date) return "";
+  const parts = Object.fromEntries(dateTimeFormatters[includeSeconds ? 1 : 0].formatToParts(date).map((part) => [part.type, part.value]));
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}${includeSeconds ? `:${parts.second}` : ""}`;
 }
 
@@ -2751,6 +2861,27 @@ function renderWorkOverdueButtons(role, counts, selected, error, pending = false
   target.querySelector(".work-overdue-status").textContent = error ? "超时提醒读取失败，请刷新。" : "";
 }
 
+async function readOrderOverdueEntries(client, checkedAt) {
+  if (LAUNDRY_PERFORMANCE_READS_ENABLED && isWashLabelBusinessProject() && typeof client?.rpc === "function") {
+    const context = ["factory", "courier"].includes(APP_MODE) ? APP_MODE : "admin";
+    const result = await client.rpc("read_laundry_overdue", { p_context: context });
+    if (!["PGRST202", "42883"].includes(result.error?.code)) {
+      if (result.error) return result;
+      return { data: result.data.map(({ order_id, item_id, key, hours }) =>
+        ({ orderId: order_id, key, hours: Number(hours), itemId: item_id })) };
+    }
+  }
+  const { data, error } = await loadRowsById(() =>
+    client.from("orders").select(
+      "id,order_time,pay_time,created_at,order_status,pickup_tasks(status,updated_at),status_logs(item_id,status,created_at),order_items(id,item_status,wash_decision,factory_scans(scan_type,created_at))",
+    )
+      .not("order_status", "in", "(" + CLOSED_ORDER_STATUSES.join(",") + ")")
+      .in("status_logs.status", ["已取件", "已补取", "已入厂", "已出库"]));
+  return error ? { error } : {
+    data: data.flatMap((order) => orderOverdueEntries(order, checkedAt).map((entry) => ({ ...entry, orderId: order.id }))),
+  };
+}
+
 function loadOrderOverdueSnapshot({ refresh = false } = {}) {
   const client = sb;
   const userId = currentUser?.id;
@@ -2763,12 +2894,8 @@ function loadOrderOverdueSnapshot({ refresh = false } = {}) {
   const load = { client, userId, startedAt: now, pending: true, orders: previousOrders, items: previousOrders ? orderOverdueLoad.items : null };
   orderOverdueLoad = load;
   load.promise = (async () => {
-    const { data, error } = await loadRowsById(() =>
-      client.from("orders").select(
-        "id,order_time,pay_time,created_at,order_status,pickup_tasks(status,updated_at),status_logs(item_id,status,created_at),order_items(id,item_status,wash_decision,factory_scans(scan_type,created_at))",
-      )
-        .not("order_status", "in", "(" + CLOSED_ORDER_STATUSES.join(",") + ")")
-        .in("status_logs.status", ["已取件", "已补取", "已入厂", "已出库"]));
+    const checkedAt = Date.now();
+    const { data, error } = await readOrderOverdueEntries(client, checkedAt);
     if (error) {
       if (orderOverdueLoad === load) orderOverdueLoad = null;
       return { error };
@@ -2776,15 +2903,15 @@ function loadOrderOverdueSnapshot({ refresh = false } = {}) {
     const orders = new Map();
     const items = new Map();
     const counts = Object.fromEntries(Object.keys(ORDER_OVERDUE_STAGES).map((key) => [key, 0]));
-    const checkedAt = Date.now();
-    for (const row of data) {
-      const entries = orderOverdueEntries(row, checkedAt);
-      const stages = orderOverdueStages(row, checkedAt, entries);
-      for (const entry of entries) {
-        if (entry.itemId) items.set(entry.itemId, entry);
-      }
-      if (!stages.length) continue;
-      orders.set(row.id, stages);
+    const entriesByOrder = new Map();
+    for (const { orderId, ...entry } of data) {
+      if (!entriesByOrder.has(orderId)) entriesByOrder.set(orderId, []);
+      entriesByOrder.get(orderId).push(entry);
+      if (entry.itemId) items.set(entry.itemId, entry);
+    }
+    for (const [orderId, entries] of entriesByOrder) {
+      const stages = orderOverdueStages(null, checkedAt, entries);
+      orders.set(orderId, stages);
       for (const stage of stages) counts[stage.key] += 1;
     }
     load.orders = orders;
@@ -2995,16 +3122,16 @@ async function loadOrderManagementStageRows(client, stage) {
   let sources;
   if (stage === "pickup-today") {
     sources = [find("pickup_tasks", "id,order_id", (query) => query.in("status", [...PICKUP_OPEN_STATUSES]))];
-    if (retryPickupSchemaAvailable) {
-      sources.push(find("pickup_retry_tasks", "id,order_id", (query) => query.in("status", [...RETRY_PICKUP_OPEN_STATUSES])));
-    }
+    sources.push(detectRetryPickupSchemaAvailability().then(() => retryPickupSchemaAvailable
+      ? find("pickup_retry_tasks", "id,order_id", (query) => query.in("status", [...RETRY_PICKUP_OPEN_STATUSES]))
+      : { data: [] }));
   } else if (stage === "pending-return") {
     sources = [find("return_tasks", "id,order_items(order_id)", (query) => query.eq("status", "待送回"))];
   } else if (stage === "exceptions") {
     sources = [find("orders", "id", (query) => query.or(DASHBOARD_ORDER_EXCEPTION_MATCH))];
-    if (exceptionTicketSchemaAvailable) {
-      sources.push(find("exception_tickets", "id,order_id", (query) => query.in("status", EXCEPTION_OPEN_STATUSES)));
-    }
+    sources.push(detectExceptionTicketSchemaAvailability().then(() => exceptionTicketSchemaAvailable
+      ? find("exception_tickets", "id,order_id", (query) => query.in("status", EXCEPTION_OPEN_STATUSES))
+      : { data: [] }));
   } else {
     const conditions = {
       "pending-in": (query) => query.eq("item_status", "已取件"),
@@ -3198,7 +3325,7 @@ function renderOrderRows(rows) {
       <td>${escapeHtml(order.order_no)}${order.source === "douyin" ? '<br /><small class="hint">抖音团购</small>' : ""}</td>
       <td>${escapeHtml(order.customer_name)}</td>
       <td>${escapeHtml(order.phone)}</td>
-      <td>${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</td>
+      <td data-order-dorm>${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</td>
       <td>
         <select class="input compact-input order-status-control" data-order-status="${escapeHtml(order.id)}"
           aria-label="订单 ${escapeHtml(order.order_no)} 状态"
@@ -3381,6 +3508,36 @@ function setOrderStatusFeedback(select, message, state = "", detail = "") {
   feedback.title = detail;
 }
 
+function invalidateAdminOrderReads() {
+  orderOverdueLoad = null;
+  orderManagementLoad?.stageRows?.clear();
+  labelLoad = null;
+}
+
+function scheduleAdminOrderStats(client, userId) {
+  clearTimeout(orderStatusStatsTimer);
+  orderStatusStatsTimer = setTimeout(() => {
+    if (sb === client && currentUser?.id === userId) loadStats().catch(console.warn);
+  }, 500);
+}
+
+function updateCachedAdminOrder(orderId, fields) {
+  const cached = orderManagementRows.find((row) => row.id === orderId);
+  if (!cached) return;
+  Object.assign(cached, fields);
+  const select = $("orderRows")?.querySelector(`[data-order-status="${CSS.escape(orderId)}"]`);
+  if (!select || orderStatusEditsBusy.has(orderId)) return;
+  if (fields.order_status) {
+    select.innerHTML = renderOrderStatusOptions(cached.order_status);
+    select.disabled = orderStatusIsLocked(cached.order_status);
+    refreshOrderOverdueCells(select.closest("tr"), cached);
+  }
+  if (fields.school || fields.campus || fields.building) {
+    const dorm = select.closest("tr").querySelector("[data-order-dorm]");
+    if (dorm) dorm.textContent = `${cached.school || ""}${orderCampusName(cached)}${cached.building || ""}`;
+  }
+}
+
 async function saveOrderStatusChange(client, orderId, status) {
   const updatedAt = new Date().toISOString();
   const { data: itemRows, error } = await client.from("order_items").select("id").eq("order_id", orderId);
@@ -3421,18 +3578,29 @@ async function updateOrderStatus(orderId, status, select) {
   let failure = "";
   let savedOrder;
   try {
-    await saveOrderStatusChange(client, orderId, status);
-    if (sb === client && currentUser?.id === userId) {
-      const log = await insertLog({ orderId, status, note: `后台手动改状态为：${status}` });
-      if (log?.error) failure = `操作记录保存失败：${log.error.message}`;
+    const committed = await laundryWriteRpc(client, "save_laundry_order_status", {
+      p_order_id: orderId, p_status: status, p_expected_updated_at: order.updated_at,
+    });
+    if (committed) {
+      if (committed.error) throw committed.error;
+      if (!committed.data?.order_status) throw new Error("未收到订单状态保存结果");
+      savedOrder = committed.data;
+    } else {
+      await saveOrderStatusChange(client, orderId, status);
+      if (sb === client && currentUser?.id === userId) {
+        const log = await insertLog({ orderId, status, note: `后台手动改状态为：${status}` });
+        if (log?.error) failure = `操作记录保存失败：${log.error.message}`;
+      }
     }
   } catch (error) {
     failure = `状态同步失败：${error?.message || error}`;
   }
   try {
-    const { data, error } = await client.from("orders").select("order_status,updated_at").eq("id", orderId).maybeSingle();
-    if (error || !data) throw error || new Error("订单不可读取");
-    savedOrder = data;
+    if (!savedOrder) {
+      const { data, error } = await client.from("orders").select("order_status,updated_at").eq("id", orderId).maybeSingle();
+      if (error || !data) throw error || new Error("订单不可读取");
+      savedOrder = data;
+    }
   } catch (error) {
     failure = failure || `未能核对保存结果，请刷新后确认。 ${error?.message || error}`;
   } finally {
@@ -3442,9 +3610,7 @@ async function updateOrderStatus(orderId, status, select) {
   if (sb !== client || currentUser?.id !== userId) return;
   const cachedOrder = orderManagementRows.find((row) => row.id === orderId);
   const currentOrder = Object.assign(cachedOrder || order, savedOrder);
-  orderOverdueLoad?.orders?.delete(orderId);
-  if (orderOverdueLoad) orderOverdueLoad = null;
-  orderManagementLoad?.stageRows?.clear();
+  invalidateAdminOrderReads();
   const currentSelect = $("orderRows")?.querySelector(`[data-order-status="${CSS.escape(orderId)}"]`);
   if (currentSelect) {
     currentSelect.innerHTML = renderOrderStatusOptions(currentOrder.order_status);
@@ -3455,11 +3621,7 @@ async function updateOrderStatus(orderId, status, select) {
     const detail = failure || (changedByFlow ? `系统汇总状态为「${currentOrder.order_status}」。` : "");
     setOrderStatusFeedback(currentSelect, feedback, failure ? "error" : "saved", detail);
   }
-  if (!orderStatusEditsBusy.size) {
-    orderStatusStatsTimer = setTimeout(() => {
-      if (sb === client && currentUser?.id === userId) loadStats().catch(console.warn);
-    }, 500);
-  }
+  if (!orderStatusEditsBusy.size) scheduleAdminOrderStats(client, userId);
 }
 
 async function updateOrderItemStatus(itemId, orderId, barcode, status, selectElement) {
@@ -3490,33 +3652,53 @@ async function updateOrderItemStatus(itemId, orderId, barcode, status, selectEle
     if (selectElement) selectElement.disabled = false;
     return;
   }
-  const { data: currentItem, error: currentItemError } = await sb.from("order_items").select("item_status,wash_decision").eq("id", itemId).maybeSingle();
-  if (currentItemError) {
-    if (selectElement) selectElement.value = selectElement.dataset.originalStatus || "待取件";
-    return alert(`读取水洗标状态失败：${currentItemError.message}`);
-  }
-  if (currentItem?.wash_decision === WASH_DECISION_RETURN_PENDING) {
-    if (selectElement) selectElement.value = currentItem.item_status;
-    return alert("该物品已在退洗流程中，请通过退洗处理入口修改。");
-  }
+  const client = sb;
+  const userId = currentUser?.id;
+  const isCurrent = () => client === sb && userId === currentUser?.id;
+  const canPaint = () => isCurrent() && (!selectElement || (selectElement.isConnected && $("orderDialog")?.open));
+  let confirmedStatus = selectElement?.dataset.originalStatus || "待取件";
   if (selectElement) selectElement.disabled = true;
-  const { error } = await sb.from("order_items").update({
-    item_status: status,
-    updated_at: new Date().toISOString(),
-  }).eq("id", itemId);
-  if (error) {
-    if (selectElement) selectElement.disabled = false;
-    return alert(`水洗标状态修改失败：${error.message}`);
+  try {
+    const { data: currentItem, error: currentItemError } = await client.from("order_items")
+      .select("item_status,wash_decision").eq("id", itemId).eq("order_id", orderId).maybeSingle();
+    if (!isCurrent()) return;
+    if (currentItemError || !currentItem) throw currentItemError || new Error("没有找到这个水洗标");
+    confirmedStatus = currentItem.item_status;
+    if (currentItem.wash_decision === WASH_DECISION_RETURN_PENDING) {
+      throw new Error("该物品已在退洗流程中，请通过退洗处理入口修改。");
+    }
+    let update = client.from("order_items").update({ item_status: status, updated_at: new Date().toISOString() })
+      .eq("id", itemId).eq("order_id", orderId).eq("item_status", confirmedStatus);
+    update = currentItem.wash_decision == null ? update.is("wash_decision", null) : update.eq("wash_decision", currentItem.wash_decision);
+    const { data, error } = await update.select("item_status").maybeSingle();
+    if (!isCurrent()) return;
+    if (error || !data) throw error || new Error("水洗标刚刚被更新，请重新打开详情核对。");
+    confirmedStatus = data.item_status;
+    const item = orderManagementRows.find((row) => row.id === orderId)?.order_items?.find((row) => row.id === itemId);
+    if (item) item.item_status = confirmedStatus;
+    invalidateAdminOrderReads();
+    scheduleAdminOrderStats(client, userId);
+    void Promise.all([
+      client.from("orders").select("*").eq("id", orderId).maybeSingle(),
+      insertLog({ orderId, itemId, barcode, status, note: `后台单独修改水洗标 ${barcode || itemId} 为：${status}` }),
+    ]).then(([orderResult, logResult]) => {
+      if (!isCurrent()) return;
+      if (logResult?.error) console.warn(logResult.error);
+      if (orderResult.data) {
+        const { order_status, updated_at } = orderResult.data;
+        updateCachedAdminOrder(orderId, { order_status, updated_at });
+      }
+      if (canPaint()) return showOrderDetail(orderId, { canPaint, orderResult });
+    }).catch(console.warn);
+  } catch (error) {
+    if (isCurrent()) alert(`水洗标状态修改失败：${error.message || error}`);
+  } finally {
+    if (canPaint() && selectElement) {
+      selectElement.dataset.originalStatus = confirmedStatus;
+      selectElement.value = confirmedStatus;
+      selectElement.disabled = false;
+    }
   }
-  await insertLog({
-    orderId,
-    itemId,
-    barcode,
-    status,
-    note: `后台单独修改水洗标 ${barcode || itemId} 为：${status}`,
-  });
-  await refreshAll();
-  await showOrderDetail(orderId);
 }
 
 async function loadExceptions() {
@@ -3524,7 +3706,8 @@ async function loadExceptions() {
   const client = sb;
   const userId = currentUser?.id;
   const version = ++exceptionLoadVersion;
-  await detectExceptionTicketSchemaAvailability();
+  await Promise.all([detectExceptionTicketSchemaAvailability(), recognitionRulesLoad?.client === client && recognitionRulesLoad.userId === userId
+    ? recognitionRulesLoad.promise : undefined]);
   if (version !== exceptionLoadVersion || client !== sb || userId !== currentUser?.id) return;
   const [legacyResult, ticketResult] = await Promise.all([
     loadRowsById(() => client.from("orders").select("*, order_items(barcode)").or("exception_note.neq.,school.eq.学校未识别,campus.eq.校区未识别,building.eq.楼栋未识别,order_status.eq.异常,order_status.eq.未找到")),
@@ -3584,11 +3767,11 @@ async function loadExceptions() {
       </div>
       <div id="exceptionCustomerStats" class="mini-stats exception-stats ${factoryQueue ? "hidden" : ""}">
         <div class="danger-stat"><strong>${customerTickets.length + currentExceptionRows.length}</strong><span>全部待处理</span></div>
-        ${EXCEPTION_OPEN_STATUSES.map((status) => `<div><strong>${customerTickets.filter((ticket) => ticket.status === status).length}</strong><span>${status}</span></div>`).join("")}
+        ${EXCEPTION_OPEN_STATUSES.map((status) => `<div><strong data-exception-status-count="${status}">${customerTickets.filter((ticket) => ticket.status === status).length}</strong><span>${status}</span></div>`).join("")}
         <div><strong>${currentExceptionRows.length}</strong><span>地址/历史异常</span></div>
       </div>
       ${exceptionTicketSchemaAvailable ? "" : `<p class="warn exception-migration-note">${escapeHtml(exceptionTicketMigrationMessage())}</p>`}
-      ${exceptionActionMessage ? `<p class="success-note">${escapeHtml(exceptionActionMessage)}</p>` : ""}
+      <p id="exceptionActionNotice" class="success-note${exceptionActionMessage ? "" : " hidden"}" role="status">${escapeHtml(exceptionActionMessage)}</p>
       <div class="exception-search-bar" role="search" aria-label="搜索异常工单">
         <label class="field-group"><span>搜索异常工单</span><input id="exceptionSearch" class="input" type="search" value="${escapeHtml(searchValue)}" placeholder="订单号、水洗标、姓名、手机号或异常类型" autocomplete="off" /></label>
         <p id="exceptionSearchResult" class="hint hidden" role="status"></p>
@@ -3972,7 +4155,10 @@ function bindTicketPhotoPicker(inputId, selectionId) {
     const available = TICKET_PHOTO_LIMIT - state.files.length;
     const accepted = picked.slice(0, available);
     const problem = ticketPhotoProblem(accepted);
-    if (!problem) state.files.push(...accepted);
+    if (!problem) {
+      state.files.push(...accepted);
+      accepted.forEach(prepareSelectedPhoto);
+    }
     renderTicketPhotoSelection(input, problem || (accepted.length < picked.length ? "最多保留 " + TICKET_PHOTO_LIMIT + " 张，超出的照片未加入。" : ""));
   });
   selection.addEventListener("click", (event) => {
@@ -4195,6 +4381,7 @@ async function submitExceptionTicket() {
   if (exceptionTicketBusy) return;
   const toFactory = exceptionTicketContext?.type === "admin-to-factory";
   const submissionClient = sb, submissionUser = currentUser?.id, submissionContext = exceptionTicketContext;
+  const isCurrent = () => submissionClient === sb && submissionUser === currentUser?.id && submissionContext === exceptionTicketContext;
   if (toFactory && (!submissionClient || !submissionUser || APP_MODE !== "admin" || currentProfile?.role !== "admin")) return;
   if (!exceptionTicketSchemaAvailable) return alert(exceptionTicketMigrationMessage());
   const itemSelect = $("exceptionTicketItemSelect");
@@ -4217,10 +4404,11 @@ async function submitExceptionTicket() {
   document.querySelector("[data-submit-exception-ticket]")?.setAttribute("disabled", "disabled");
   setMessage("exceptionTicketMessage", "正在保存异常工单和照片...", "hint");
   try {
-    const reportClient = toFactory ? submissionClient : sb;
+    const reportClient = submissionClient;
     let itemQuery = reportClient.from("order_items").select("id,order_id,barcode,product_name,spec,orders(id,order_no)");
     itemQuery = itemId ? itemQuery.eq("id", itemId) : itemQuery.eq("barcode", barcode);
     const { data: item, error: itemError } = await itemQuery.maybeSingle();
+    if (!isCurrent()) return;
     if (itemError) throw itemError;
     if (!item) throw new Error("没有找到这个水洗标");
     if ((selected && (selected.id !== item.id || (selected.barcode && barcode !== text(item.barcode))))
@@ -4243,19 +4431,21 @@ async function submitExceptionTicket() {
       if (existingError) throw existingError;
       if (existingTicket) throw new Error("这个水洗标已有同类型待处理工单，请勿重复上报");
     }
-    const evidencePaths = [];
-    for (const [index, file] of files.entries()) {
-      setMessage("exceptionTicketMessage", `正在压缩并上传第 ${index + 1}/${files.length} 张照片…`, "hint");
-      const compressedFile = await prepareReturnDeliveryPhoto(file);
-      if (toFactory && (submissionClient !== sb || submissionUser !== currentUser?.id || submissionContext !== exceptionTicketContext)) return;
-      if (compressedFile.size > RETURN_DELIVERY_STORED_MAX_BYTES) {
-        throw new Error(`${file.name} 压缩后仍超过 800KB；请转换为 JPG 后重试。`);
+    if (!isCurrent()) return;
+    let evidencePaths = [];
+    if (files.length) {
+      let existing = exceptionTicketUploadedPhotos.get(submissionContext);
+      if (!existing || existing.orderId !== item.order_id) {
+        existing = { orderId: item.order_id, paths: new Map() };
+        if (submissionContext) exceptionTicketUploadedPhotos.set(submissionContext, existing);
       }
-      const path = `${item.order_id}/${crypto.randomUUID()}-${safeEvidenceFileName(compressedFile.name)}`;
-      const { error: uploadError } = await reportClient.storage.from("exception-evidence").upload(path, compressedFile, { contentType: compressedFile.type || "image/jpeg", upsert: false });
-      if (uploadError) throw uploadError;
-      evidencePaths.push(path);
+      evidencePaths = await uploadEvidencePhotos({
+        files, bucket: reportClient.storage.from("exception-evidence"), isCurrent, savedFiles: existing.paths,
+        makePath: (file) => `${item.order_id}/${crypto.randomUUID()}-${safeEvidenceFileName(file.name)}`,
+        onProgress: (done, total) => setMessage("exceptionTicketMessage", `已上传 ${done}/${total} 张照片…`),
+      });
     }
+    if (!isCurrent()) return;
     const payload = {
       order_id: item.order_id,
       item_id: item.id,
@@ -4286,22 +4476,25 @@ async function submitExceptionTicket() {
         parentTaskId: exceptionTicketContext?.isRetry ? null : exceptionTicketContext?.taskId || null,
       });
     }
-    if (toFactory && (submissionClient !== sb || submissionUser !== currentUser?.id || submissionContext !== exceptionTicketContext)) return;
+    if (!isCurrent()) return;
+    setMessage("exceptionTicketMessage", "正在保存异常工单…");
     const { data: createdTicket, error } = toFactory
       ? await submissionClient.rpc("create_factory_exception", { p_ticket_id: submissionContext.requestId, p_item_id: item.id,
         p_ticket_type: ticketType, p_description: description, p_solution: payload.proposed_solution, p_priority: payload.priority, p_evidence_paths: evidencePaths })
-      : await sb.from("exception_tickets").insert(payload).select("id").single();
+      : await reportClient.from("exception_tickets").insert(payload).select("id").single();
     if (error) throw error;
-    if (toFactory && (submissionClient !== sb || submissionUser !== currentUser?.id || submissionContext !== exceptionTicketContext)) return;
+    if (!isCurrent()) return;
     if (toFactory && (createdTicket?.ticket_id !== submissionContext.requestId || createdTicket?.target_team !== "factory")) throw new Error("未确认保存结果，请刷新工单核对。");
     if (retryId) {
       const { error: linkError } = await sb.from("pickup_retry_tasks").update({ exception_ticket_id: createdTicket.id, updated_at: new Date().toISOString() }).eq("id", retryId);
       if (linkError) throw linkError;
     }
     if (!toFactory) await insertLog({ orderId: item.order_id, itemId: item.id, barcode: item.barcode, status: "异常工单待处理", note: `${payload.ticket_type}：${description}` });
+    if (!isCurrent()) return;
     $("exceptionTicketDialog")?.close();
     exceptionActionMessage = `${toFactory ? "已发给工厂处理" : "异常工单已提交"}：${item.barcode}`;
-    await Promise.all([APP_MODE === "admin" ? loadStats() : Promise.resolve(), APP_MODE === "admin" ? loadExceptions() : Promise.resolve(), APP_MODE === "factory" ? loadFactoryItems() : Promise.resolve(), APP_MODE === "courier" ? loadCourierTasks() : Promise.resolve()]);
+    if (APP_MODE === "admin") void Promise.allSettled([loadStats(), loadExceptions()]);
+    if (APP_MODE === "courier") void loadCourierTasks().catch(console.warn);
     if (APP_MODE === "factory") {
       if (factoryExceptionLoad?.promise) await factoryExceptionLoad.promise;
       if (submissionClient !== sb || submissionUser !== currentUser?.id) return;
@@ -4317,7 +4510,7 @@ async function submitExceptionTicket() {
     if (APP_MODE === "courier") alert(createsRetry ? `已上报异常并生成补取任务：${item.barcode}\n其他正常物品仍可点击“已取到”。` : `异常工单已提交：${item.barcode}\n原任务仍保留，请再按实际结果完成。`);
     exceptionTicketContext = null;
   } catch (error) {
-    setMessage("exceptionTicketMessage", ["PGRST202", "42703", "42883"].includes(error?.code) ? "当前业务库尚未启用工厂工单更新，请先完成本次数据库更新。" : error?.message || "异常工单提交失败", "warn");
+    if (isCurrent()) setMessage("exceptionTicketMessage", ["PGRST202", "42703", "42883"].includes(error?.code) ? "当前业务库尚未启用工厂工单更新，请先完成本次数据库更新。" : error?.message || "异常工单提交失败", "warn");
   } finally {
     exceptionTicketBusy = false;
     setTicketPhotoPickerBusy("exceptionTicketFiles", false);
@@ -4333,6 +4526,26 @@ async function persistExceptionTicketUpdate(client, ticket, update) {
   return query.select("id").maybeSingle();
 }
 
+function showSavedExceptionTicket(ticket, change) {
+  exceptionLoadVersion += 1;
+  const row = currentExceptionTickets.find((entry) => entry.id === ticket.id);
+  if (!row) return;
+  const card = $("adminExceptions")?.querySelector?.(`[data-exception-ticket="${CSS.escape(ticket.id)}"]`);
+  Object.assign(row, change);
+  if (!card) return;
+  card.outerHTML = renderExceptionTicketCard(row);
+  for (const count of $("exceptionCustomerStats")?.querySelectorAll("[data-exception-status-count]") || []) {
+    count.textContent = currentExceptionTickets.filter((entry) => entry.target_team !== "factory"
+      && entry.status === count.dataset.exceptionStatusCount).length;
+  }
+  const notice = $("exceptionActionNotice");
+  if (notice) {
+    notice.textContent = exceptionActionMessage;
+    notice.classList.remove("hidden");
+  }
+  applyExceptionSearch();
+}
+
 async function claimExceptionTicket(ticketId) {
   if (exceptionTicketBusy || !sb || !currentUser || currentProfile?.role !== "admin") return;
   const ticket = currentExceptionTickets.find((row) => row.id === ticketId);
@@ -4341,7 +4554,8 @@ async function claimExceptionTicket(ticketId) {
   const userId = currentUser.id;
   exceptionTicketBusy = true;
   try {
-    const { data, error } = await persistExceptionTicketUpdate(client, ticket, { assignee_id: userId, updated_at: new Date().toISOString() });
+    const change = { assignee_id: userId, updated_at: new Date().toISOString() };
+    const { data, error } = await persistExceptionTicketUpdate(client, ticket, change);
     if (client !== sb || userId !== currentUser?.id) return;
     if (error) return alert(`认领失败：${error.message}`);
     if (!data) {
@@ -4349,9 +4563,10 @@ async function claimExceptionTicket(ticketId) {
       await loadExceptions();
       return;
     }
-    await insertLog({ orderId: ticket.order_id, itemId: ticket.item_id, barcode: ticket.barcode, status: "认领异常工单", note: `由${currentProfile?.name || "当前管理员"}认领` });
     exceptionActionMessage = "已认领，可在“我的工单”中查看";
-    await loadExceptions();
+    showSavedExceptionTicket(ticket, change);
+    void insertLog({ orderId: ticket.order_id, itemId: ticket.item_id, barcode: ticket.barcode, status: "认领异常工单", note: `由${currentProfile?.name || "当前管理员"}认领` })
+      .then((result) => { if (result?.error) console.warn(result.error); }).catch(console.warn);
   } catch (error) {
     if (client === sb && userId === currentUser?.id) alert(`未确认认领结果，请刷新后核对。${error.message || ""}`);
   } finally {
@@ -4381,11 +4596,12 @@ async function updateExceptionTicketStatus(ticketId, status) {
       await loadExceptions();
       return;
     }
-    await insertLog({ orderId: ticket.order_id, itemId: ticket.item_id, barcode: ticket.barcode, status: `异常工单${status}`, note: update.resolution || update.customer_reply || ticket.description });
     exceptionActionMessage = starting && !ticket.assignee_id
       ? "已认领并开始处理，可在“我的工单”中查看"
       : `工单已更新为“${status}”`;
-    await Promise.all([loadExceptions(), loadStats()]);
+    showSavedExceptionTicket(ticket, update);
+    void insertLog({ orderId: ticket.order_id, itemId: ticket.item_id, barcode: ticket.barcode, status: `异常工单${status}`, note: update.resolution || update.customer_reply || ticket.description })
+      .then((result) => { if (result?.error) console.warn(result.error); }).catch(console.warn);
   } catch (error) {
     if (client === sb && userId === currentUser?.id) alert(`未确认保存结果，请刷新后核对。${error.message || ""}`);
   } finally {
@@ -4980,8 +5196,7 @@ function resolvedSettlementCategory(item) {
   };
 }
 
-function settlementDisplayLabel(item, short = false) {
-  const resolved = resolvedSettlementCategory(item);
+function settlementDisplayLabel(item, short = false, resolved = resolvedSettlementCategory(item)) {
   const key = resolved.confirmed ? resolved.storedKey : resolved.suggestionKey;
   if (key === SETTLEMENT_OTHER && resolved.otherName) return `其他：${resolved.otherName}`;
   return settlementCategoryLabel(key, short);
@@ -5030,17 +5245,19 @@ function compareWashLabelRows(left, right) {
     || compareNaturalText(washLabelSortKey(left), washLabelSortKey(right));
 }
 
-async function loadWashLabelRows(client = sb) {
+async function loadWashLabelRows(client = sb, { printBatchId } = {}) {
   // 水洗标管理既用于按批次作业，也需要能追溯历史水洗标。分页取数避免
   // Supabase 单次查询上限导致“全库搜索”只命中前一部分记录。
   const pageSize = 1000;
   const data = [];
   const columns = "id,barcode,source_key,product_name,spec,item_status,settlement_category,settlement_category_confirmed,settlement_other_name,settlement_other_unit,settlement_cost_snapshot,wash_decision,price_adjustment_type,price_adjustment_amount,wash_decision_reason,wash_decision_note,wash_label_print_batch_id,wash_label_print_position,orders(id,merchant,order_no,customer_name,phone,school,campus,building,address,paid_amount,order_time,pay_time,created_at,source,pickup_tasks(pickup_date))";
-  const readPage = (from, withCount = false) => client
+  const readPage = (from, withCount = false) => {
+    const query = client
       .from("order_items")
-      .select(columns, withCount ? { count: "exact" } : undefined)
-      .order("id", { ascending: true })
-      .range(from, from + pageSize - 1);
+      .select(columns, withCount ? { count: "exact" } : undefined);
+    if (printBatchId) query.eq("wash_label_print_batch_id", printBatchId);
+    return query.order("id", { ascending: true }).range(from, from + pageSize - 1);
+  };
   const first = await readPage(0, true);
   if (first.error) return { rows: [], error: first.error };
   data.push(...(first.data || []));
@@ -5065,9 +5282,17 @@ async function loadWashLabelRows(client = sb) {
       }
     }
   }
+  const rows = await washLabelRowsFromItems(data, client);
+  return { rows, error: null };
+}
+
+async function washLabelRowsFromItems(data, client, batchDate = "") {
+  if (settlementCatalogLoad?.client === client && settlementCatalogLoad.userId === currentUser?.id) await settlementCatalogLoad.promise;
+  const batchLabels = new Map();
   const rows = data.map((item) => {
     const order = Array.isArray(item.orders) ? item.orders[0] || {} : item.orders || {};
-    const itemBatchDate = businessBatchDateFromOrder(order);
+    const itemBatchDate = batchDate || businessBatchDateFromOrder(order);
+    if (itemBatchDate && !batchLabels.has(itemBatchDate)) batchLabels.set(itemBatchDate, businessBatchLabel(itemBatchDate));
     const settlement = resolvedSettlementCategory(item);
     return {
       条形编码: item.barcode || "",
@@ -5085,7 +5310,7 @@ async function loadWashLabelRows(client = sb) {
       item_status: item.item_status || "",
       settlement_category: settlement.storedKey,
       settlement_selected_key: settlement.confirmed ? settlement.storedKey : settlement.suggestionKey,
-      settlement_label: settlementDisplayLabel(item),
+      settlement_label: settlementDisplayLabel(item, false, settlement),
       settlement_confirmed: settlement.confirmed,
       settlement_suggestion: settlement.suggestionKey,
       settlement_suggestion_reason: settlement.suggestionReason,
@@ -5101,7 +5326,7 @@ async function loadWashLabelRows(client = sb) {
       id: item.id,
       order_id: order.id,
       batch_date: itemBatchDate,
-      batch_label: itemBatchDate ? businessBatchLabel(itemBatchDate) : "未识别批次",
+      batch_label: batchLabels.get(itemBatchDate) || "未识别批次",
       print_batch_id: item.wash_label_print_batch_id,
       print_position: item.wash_label_print_position,
       route: orderRouteParts(order),
@@ -5109,7 +5334,23 @@ async function loadWashLabelRows(client = sb) {
       source_key: item.source_key,
     };
   }).sort(compareWashLabelRows);
-  return { rows, error: null };
+  return rows;
+}
+
+async function readWashLabelScope(client, batchDate) {
+  const items = [];
+  let after = null;
+  let scope;
+  for (;;) {
+    const { data, error } = await client.rpc("read_laundry_label_batch", { p_batch_date: batchDate || null, p_after: after });
+    if (error) return { error };
+    batchDate = data.batch_date;
+    scope ||= { batchDate, dates: data.batch_dates, printCounts: data.print_counts };
+    items.push(...data.rows);
+    if (data.rows.length < 1000) break;
+    after = data.rows.at(-1).id;
+  }
+  return { rows: await washLabelRowsFromItems(items, client, batchDate), scope };
 }
 
 function canUseWashPrintBatches() {
@@ -5135,42 +5376,57 @@ function washPrintBatchLabel(batch) {
   return `${batch.print_date} 第 ${batch.batch_number} 批`;
 }
 
-async function loadLabels({ fresh = false } = {}) {
+async function loadLabels({ fresh = false, full = false, keepDrafts = false, batchDate = "" } = {}) {
   if (labelLoad?.client === sb && labelLoad.userId === currentUser?.id) {
     const previous = labelLoad;
     if (!fresh) return previous.promise;
     await previous.promise.catch(console.warn);
     if (sb !== previous.client || currentUser?.id !== previous.userId) return;
-    return loadLabels();
+    return loadLabels({ full, keepDrafts, batchDate });
   }
   clearTimeout(labelSearchTimer);
   labelSearchPending = false;
   const load = { client: sb, userId: currentUser?.id };
   labelLoad = load;
   load.promise = (async () => {
-    await Promise.all([detectSettlementSchemaAvailability(), detectWashAdjustmentSchemaAvailability()]);
-    if (sb !== load.client || currentUser?.id !== load.userId) return;
-    const [allResult, printResult] = await Promise.all([loadWashLabelRows(load.client), loadWashPrintBatches(load.client)]);
+    const loadRows = async () => {
+      if (LAUNDRY_PERFORMANCE_READS_ENABLED && canUseWashPrintBatches() && !full && !text($("labelSearch")?.value)) {
+        const result = await readWashLabelScope(load.client, batchDate || $("washBatchSelect")?.value);
+        if (!["PGRST202", "42883"].includes(result.error?.code)) return result;
+      }
+      return loadWashLabelRows(load.client);
+    };
+    const [allResult, printResult] = await Promise.all([
+      loadRows(), loadWashPrintBatches(load.client),
+      detectSettlementSchemaAvailability(), detectWashAdjustmentSchemaAvailability(),
+    ]);
     if (sb !== load.client || currentUser?.id !== load.userId || labelLoad !== load) return;
-    if (allResult.error) return setMessage("adminLabels", allResult.error.message, "warn");
-    labelSettlementDrafts.clear();
-    renderLabels(allResult.rows, printResult);
+    if (allResult.error) {
+      setMessage($("labelReviewMessage") ? "labelReviewMessage" : "adminLabels", allResult.error.message, "warn");
+      return false;
+    }
+    if (!keepDrafts) labelSettlementDrafts.clear();
+    renderLabels(allResult.rows, printResult, allResult.scope);
+    return true;
   })();
-  try { await load.promise; }
+  try { return await load.promise; }
   finally { if (labelLoad === load) labelLoad = null; }
 }
 
-function renderLabels(rows, printResult) {
+function renderLabels(rows, printResult, scope = null) {
   clearTimeout(labelSearchTimer);
   labelSearchPending = false;
   const keyword = $("labelSearch")?.value || "";
-  const batchDates = [...new Set(rows.map((row) => row.batch_date).filter(Boolean))].sort().reverse();
-  const selectedBatch = $("washBatchSelect")?.value || batchDates[0] || currentBusinessBatchDate();
+  labelLoadedScope = scope;
+  const batchDates = scope?.dates || [...new Set(rows.map((row) => row.batch_date).filter(Boolean))].sort().reverse();
+  const selectedBatch = scope?.batchDate || $("washBatchSelect")?.value || batchDates[0] || currentBusinessBatchDate();
   const filteredRows = rows.filter((row) => row.batch_date === selectedBatch);
-  washPrintBatches = new Map(printResult.batches.map((batch) => [batch.id, { ...batch, count: 0 }]));
-  for (const row of rows) {
-    const batch = washPrintBatches.get(row.print_batch_id);
-    if (batch) batch.count += 1;
+  washPrintBatches = new Map(printResult.batches.map((batch) => [batch.id, { ...batch, count: scope?.printCounts[batch.id] || 0 }]));
+  if (!scope) {
+    for (const row of rows) {
+      const batch = washPrintBatches.get(row.print_batch_id);
+      if (batch) batch.count += 1;
+    }
   }
   if (!washPrintBatches.has(selectedWashPrintBatchId)) selectedWashPrintBatchId = printResult.batches[0]?.id || "";
   labelReviewRows = rows;
@@ -5243,11 +5499,22 @@ function renderLabels(rows, printResult) {
         </table>
       </div>
     </section>`;
-  $("washBatchSelect")?.addEventListener("change", () => {
+  $("washBatchSelect")?.addEventListener("change", async (event) => {
     captureLabelDrafts();
     $("labelSearch").value = "";
     labelPage = 0;
-    renderLabels(rows, printResult);
+    if (!scope) return renderLabels(rows, printResult);
+    const target = event.target;
+    target.disabled = true;
+    $("labelSearch").disabled = true;
+    try { await loadLabels({ fresh: true, keepDrafts: true, batchDate: target.value }); }
+    finally {
+      if ($("washBatchSelect") === target) {
+        target.disabled = false;
+        target.value = scope.batchDate;
+        $("labelSearch").disabled = false;
+      }
+    }
   });
   on("labelPrevPage", "click", () => changeLabelPage(-1));
   on("labelNextPage", "click", () => changeLabelPage(1));
@@ -5279,8 +5546,18 @@ function renderLabels(rows, printResult) {
     $("labelSearchScope").textContent = "正在搜索全部批次…";
     $("labelRows")?.setAttribute?.("aria-busy", "true");
     updateLabelSelectionUi();
-    labelSearchTimer = setTimeout(() => {
+    labelSearchTimer = setTimeout(async () => {
       if (sb !== client || currentUser?.id !== userId || $("labelSearch") !== input) return;
+      if (scope && text(input.value)) {
+        captureLabelDrafts();
+        const loaded = await loadLabels({ fresh: true, full: true, keepDrafts: true });
+        if (!loaded && $("labelSearch") === input) {
+          labelSearchPending = false;
+          $("labelSearchScope").textContent = "历史搜索失败，请重新输入搜索词。";
+          renderLabelPage(false);
+        }
+        return;
+      }
       labelSearchPending = false;
       applyLabelFilters();
     }, 220);
@@ -5722,9 +5999,14 @@ async function confirmSuggestedSettlementCategories(rows) {
   setMessage("labelReviewMessage", failed ? `已确认 ${succeeded} 个，失败 ${failed} 个，请逐项重试。` : `已确认 ${succeeded} 个系统建议。`, failed ? "warn" : "success");
 }
 
-function openMergeWashLabelDialog() {
+async function openMergeWashLabelDialog() {
   const dialog = $("mergeWashLabelDialog");
   if (!dialog || dialog.open || mergeWashLabelExportBusy || APP_MODE !== "admin" || currentProfile?.role !== "admin" || !currentUser || !requireClient()) return;
+  if (labelLoadedScope) {
+    captureLabelDrafts();
+    setMessage("labelReviewMessage", "正在读取可合并的批次…", "hint");
+    if (!await loadLabels({ fresh: true, full: true, keepDrafts: true }) || dialog.open) return;
+  }
   mergeWashLabelDates.clear();
   const currentBatch = $("washBatchSelect")?.value;
   if (currentBatch) mergeWashLabelDates.add(currentBatch);
@@ -5961,7 +6243,7 @@ async function reprintWashPrintBatch() {
   setMessage("washPrintBatchMessage", "正在读取本批水洗标…", "hint");
   try {
     await ensureXlsx();
-    const { rows, error } = await loadWashLabelRows();
+    const { rows, error } = await loadWashLabelRows(sb, { printBatchId: batch.id });
     if (error) throw new Error(error.message);
     const batchRows = rows.filter((row) => row.print_batch_id === batch.id).sort((a, b) => a.print_position - b.print_position);
     if (!batchRows.length) throw new Error("本批次已没有可补打的水洗标。");
@@ -6061,12 +6343,13 @@ async function deleteOrderFromDialog(order, button) {
   }
 }
 
-async function showOrderDetail(orderId) {
+async function showOrderDetail(orderId, { canPaint = () => true, orderResult: savedOrder } = {}) {
   const [orderResult, itemResult, logResult] = await Promise.all([
-    sb.from("orders").select("*").eq("id", orderId).maybeSingle(),
+    savedOrder || sb.from("orders").select("*").eq("id", orderId).maybeSingle(),
     sb.from("order_items").select("*").eq("order_id", orderId).order("barcode"),
     sb.from("status_logs").select("*").eq("order_id", orderId).order("created_at", { ascending: false }).limit(50),
   ]);
+  if (!canPaint()) return;
   if (orderResult.error || !orderResult.data) return alert(orderResult.error?.message || "订单不存在");
   const order = orderResult.data;
   const canEditItemStatus = APP_MODE === "admin" && currentProfile?.role === "admin";
@@ -6077,10 +6360,10 @@ async function showOrderDetail(orderId) {
   $("orderDialogBody").innerHTML = `
     <section class="panel order-detail-overview">
       <h3>${escapeHtml(order.customer_name)} · <span data-order-phone-display>${escapeHtml(order.phone)}</span></h3>
-      <p class="order-detail-address">${escapeHtml(order.address || "")}</p>
-      <p class="order-detail-facts"><span>宿舍：${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</span><span>状态：${escapeHtml(order.order_status || "")}</span><span>金额：${escapeHtml(order.paid_amount ?? "")}</span>${order.source === "douyin" ? "<span>来源：抖音团购</span>" : ""}</p>
+      <p class="order-detail-address" data-order-address-display>${escapeHtml(order.address || "")}</p>
+      <p class="order-detail-facts"><span data-order-dorm-display>宿舍：${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</span><span>状态：${escapeHtml(order.order_status || "")}</span><span>金额：${escapeHtml(order.paid_amount ?? "")}</span>${order.source === "douyin" ? "<span>来源：抖音团购</span>" : ""}</p>
       ${order.pay_time || order.order_time ? `<p class="hint order-detail-facts">${order.pay_time ? `<span>付款：${escapeHtml(formatDateTime(order.pay_time, true))}</span>` : ""}${order.order_time ? `<span>下单：${escapeHtml(formatDateTime(order.order_time, true))}</span>` : ""}</p>` : ""}
-      ${order.exception_note ? `<p class="warn">异常：${escapeHtml(order.exception_note)}</p>` : ""}
+      <p class="warn${order.exception_note ? "" : " hidden"}" data-order-exception-display>${order.exception_note ? `异常：${escapeHtml(order.exception_note)}` : ""}</p>
       <div class="order-detail-items">
       <h3 id="orderItemTableTitle">物品 / 水洗标（${(itemResult.data || []).length}）</h3>
       <p class="hint order-item-scroll-hint">左右滑动查看完整表格。</p>
@@ -6202,6 +6485,61 @@ function groupOrderStatusLogs(logs) {
 }
 
 const orderPhotoUploadsBusy = new Set();
+const preparedPhotos = new WeakMap();
+let photoPreparationQueue = Promise.resolve();
+
+function prepareSelectedPhoto(file) {
+  if (!file || file.size <= RETURN_DELIVERY_TARGET_BYTES) return Promise.resolve(file);
+  if (!preparedPhotos.has(file)) {
+    const prepared = photoPreparationQueue.then(() => prepareReturnDeliveryPhoto(file));
+    preparedPhotos.set(file, prepared);
+    // Only decode one full-resolution image at a time on the phone.
+    photoPreparationQueue = prepared.then(() => {}, () => {});
+  }
+  return preparedPhotos.get(file);
+}
+
+async function uploadEvidencePhotos({
+  files, bucket, makePath, onProgress, isCurrent, uploadedPaths = [], savedFiles,
+}) {
+  const paths = new Array(files.length);
+  let nextIndex = 0;
+  let completed = 0;
+  let failure = null;
+  async function uploadNext() {
+    while (!failure && nextIndex < files.length) {
+      const index = nextIndex++;
+      const file = files[index];
+      try {
+        const prepared = await prepareSelectedPhoto(file);
+        if (failure || !isCurrent()) return;
+        if (prepared.size > RETURN_DELIVERY_STORED_MAX_BYTES) {
+          throw new Error(`第 ${index + 1} 张压缩后仍超过 800KB，请换一张图片。`);
+        }
+        let path = savedFiles?.get(file);
+        if (!path) {
+          path = makePath(prepared);
+          const { error } = await bucket.upload(path, prepared, { contentType: prepared.type || "image/jpeg", upsert: false });
+          if (error) throw new Error(`第 ${index + 1} 张上传失败：${error.message || error}`);
+          uploadedPaths.push(path);
+          savedFiles?.set(file, path);
+        }
+        paths[index] = path;
+        completed += 1;
+        if (isCurrent()) onProgress(completed, files.length);
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(2, files.length) }, uploadNext));
+  if (failure) throw failure;
+  return paths;
+}
+
+function validOrderPhoto(file) {
+  return ["image/jpeg", "image/png", "image/webp"].includes(file.type) && file.size <= RETURN_DELIVERY_MAX_BYTES;
+}
 
 async function uploadOrderPhotosFromDialog(orderId) {
   if (APP_MODE !== "admin" || currentProfile?.role !== "admin" || orderPhotoUploadsBusy.has(orderId)) return;
@@ -6209,9 +6547,12 @@ async function uploadOrderPhotosFromDialog(orderId) {
   const button = document.querySelector(`[data-upload-order-photos="${orderId}"]`);
   const message = document.querySelector(`[data-order-photo-message="${orderId}"]`);
   const files = Array.from(input?.files || []);
-  const showMessage = (value) => { if (message) message.textContent = value; };
+  const client = sb;
+  const profileId = currentProfile?.id;
+  const isCurrent = () => sb === client && currentProfile?.id === profileId && currentProfile?.role === "admin";
+  const showMessage = (value) => { if (message && isCurrent()) message.textContent = value; };
   if (!files.length || files.length > 6) return showMessage("请选择 1～6 张订单照片。");
-  if (files.some((file) => !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > RETURN_DELIVERY_MAX_BYTES)) {
+  if (!files.every(validOrderPhoto)) {
     return showMessage("请选择 JPG、PNG 或 WebP 图片，每张原图不能超过 10MB。");
   }
   orderPhotoUploadsBusy.add(orderId);
@@ -6219,45 +6560,56 @@ async function uploadOrderPhotosFromDialog(orderId) {
   if (input) input.disabled = true;
   const uploadedPaths = [];
   let linksMayBeSaved = false;
+  showMessage(`正在准备 ${files.length} 张图片…`);
   try {
-    const initial = await sb.from("order_items").select("id").eq("order_id", orderId);
+    const initial = await client.from("order_items").select("id").eq("order_id", orderId);
+    if (!isCurrent()) return;
     if (initial.error) throw initial.error;
     if (!initial.data?.length) throw new Error("此订单没有物品，暂时无法关联图片。");
-    const urls = [];
-    for (const [index, file] of files.entries()) {
-      showMessage(`正在压缩并上传第 ${index + 1}/${files.length} 张…`);
-      const prepared = await prepareReturnDeliveryPhoto(file);
-      if (prepared.size > RETURN_DELIVERY_STORED_MAX_BYTES) throw new Error("图片压缩后仍超过 800KB，请降低清晰度后重试。");
-      // Reuse the existing image bucket; a separate prefix distinguishes order supplements from delivery proof.
-      const path = `order-photos/${orderId}/${crypto.randomUUID()}-${safeEvidenceFileName(prepared.name)}`;
-      const result = await sb.storage.from(RETURN_DELIVERY_BUCKET).upload(path, prepared, { contentType: prepared.type, upsert: false });
-      if (result.error) throw result.error;
-      uploadedPaths.push(path);
-      const url = sb.storage.from(RETURN_DELIVERY_BUCKET).getPublicUrl(path)?.data?.publicUrl;
+    const bucket = client.storage.from(RETURN_DELIVERY_BUCKET);
+    const paths = await uploadEvidencePhotos({
+      files, bucket, isCurrent, uploadedPaths,
+      makePath: (file) => `order-photos/${orderId}/${crypto.randomUUID()}-${safeEvidenceFileName(file.name)}`,
+      onProgress: (done, total) => showMessage(`已上传 ${done}/${total} 张图片…`),
+    });
+    if (!isCurrent()) return;
+    const urls = paths.map((path) => {
+      const url = bucket.getPublicUrl(path)?.data?.publicUrl;
       if (!url) throw new Error("无法生成图片链接。");
-      urls.push(url);
-    }
-    const latest = await sb.from("order_items").select("id,image_links").eq("order_id", orderId);
+      return url;
+    });
+    showMessage("正在关联订单图片…");
+    const latest = await client.from("order_items").select("id,image_links").eq("order_id", orderId);
+    if (!isCurrent()) return;
     if (latest.error) throw latest.error;
     if (!latest.data?.length) throw new Error("订单物品已变更，请刷新后重试。");
     for (const item of latest.data) {
       const merged = [...new Set([...text(item.image_links).split(/[\n,，\s]+/).filter(Boolean), ...urls])].join("\n");
-      let update = sb.from("order_items").update({ image_links: merged }).eq("id", item.id).eq("order_id", orderId);
+      let update = client.from("order_items").update({ image_links: merged }).eq("id", item.id).eq("order_id", orderId);
       update = item.image_links == null ? update.is("image_links", null) : update.eq("image_links", item.image_links);
       // A lost response can occur after a successful write: never delete potentially referenced photos.
       linksMayBeSaved = true;
       const result = await update.select("id");
+      if (!isCurrent()) return;
       if (result.error) throw result.error;
       if (!result.data?.length) throw new Error("订单图片刚被其他人修改，请刷新详情核对后再补传。");
     }
+    const confirmation = `已补传 ${urls.length} 张图片，配送员和工厂端刷新后即可查看。`;
+    showMessage(confirmation);
     await insertLog({ orderId, status: "后台补传订单图片", note: `补传 ${urls.length} 张订单照片，保留原有图片。` });
+    if (!isCurrent() || input?.closest?.("dialog")?.open === false || document.querySelector(`[data-order-photo-files="${orderId}"]`) !== input) return;
     await showOrderDetail(orderId);
     const resultMessage = document.querySelector(`[data-order-photo-message="${orderId}"]`);
-    if (resultMessage) resultMessage.textContent = `已补传 ${urls.length} 张图片，配送员和工厂端刷新后即可查看。`;
+    if (resultMessage && isCurrent()) {
+      resultMessage.textContent = confirmation;
+      resultMessage.closest?.("details")?.setAttribute("open", "");
+    }
   } catch (error) {
-    if (!linksMayBeSaved && uploadedPaths.length) await sb.storage.from(RETURN_DELIVERY_BUCKET).remove(uploadedPaths).catch(() => {});
     showMessage(`${linksMayBeSaved ? "部分图片可能已保存，请重新打开详情核对后再操作。" : "上传未完成。"}${error.message || error}`);
   } finally {
+    if (!linksMayBeSaved && uploadedPaths.length && isCurrent()) {
+      await client.storage.from(RETURN_DELIVERY_BUCKET).remove(uploadedPaths).catch(() => {});
+    }
     orderPhotoUploadsBusy.delete(orderId);
     if (button) button.disabled = false;
     if (input) input.disabled = false;
@@ -6333,45 +6685,55 @@ async function saveOrderAddressFromDialog(orderId) {
     return;
   }
   const saveButton = document.querySelector(`[data-save-order-address="${orderId}"]`);
-  if (saveButton) {
-    saveButton.disabled = true;
-    saveButton.textContent = "保存中…";
-  }
-  const { data: currentOrder, error: readError } = await sb.from("orders").select("exception_note").eq("id", orderId).maybeSingle();
-  if (readError) {
-    if (messageTarget) messageTarget.innerHTML = `<p class="warn">读取订单失败：${escapeHtml(readError.message)}</p>`;
-    if (saveButton) {
-      saveButton.disabled = false;
-      saveButton.textContent = "保存地址";
+  if (!saveButton || saveButton.disabled) return;
+  const client = sb;
+  const userId = currentUser?.id;
+  const isCurrent = () => client === sb && userId === currentUser?.id;
+  saveButton.disabled = true;
+  saveButton.textContent = "保存中…";
+  try {
+    const { data: currentOrder, error: readError } = await client.from("orders").select("exception_note").eq("id", orderId).maybeSingle();
+    if (!isCurrent()) return;
+    if (readError || !currentOrder) throw readError || new Error("订单不存在");
+    const patch = {
+      address, school, campus, building,
+      exception_note: cleanRecognitionNote(currentOrder.exception_note || ""),
+      updated_at: new Date().toISOString(),
+    };
+    let update = client.from("orders").update(patch).eq("id", orderId);
+    update = currentOrder.exception_note == null ? update.is("exception_note", null) : update.eq("exception_note", currentOrder.exception_note);
+    const { data, error } = await update.select("id,address,school,campus,building,exception_note,updated_at").maybeSingle();
+    if (!isCurrent()) return;
+    if (error || !data) throw error || new Error("订单刚刚被更新，请重新打开详情核对。");
+    updateCachedAdminOrder(orderId, data);
+    invalidateAdminOrderReads();
+    scheduleAdminOrderStats(client, userId);
+    if (saveButton.isConnected) {
+      const overview = saveButton.closest(".order-detail-overview");
+      overview.querySelector("[data-order-address-display]").textContent = data.address;
+      overview.querySelector("[data-order-dorm-display]").textContent = `宿舍：${data.school}${orderCampusName(data)}${data.building}`;
+      const exception = overview.querySelector("[data-order-exception-display]");
+      exception.textContent = data.exception_note ? `异常：${data.exception_note}` : "";
+      exception.classList.toggle("hidden", !data.exception_note);
+      if (messageTarget) messageTarget.innerHTML = '<p class="success">地址已保存。</p>';
     }
-    return;
+    void insertLog({ orderId, status: "后台编辑地址", note: `${school}/${campus}/${building}；${address}` }).then((result) => {
+      if (result?.error) console.warn(result.error);
+    }).catch(console.warn);
+  } catch (error) {
+    if (isCurrent() && messageTarget) messageTarget.innerHTML = `<p class="warn">保存失败：${escapeHtml(error.message || error)}</p>`;
+  } finally {
+    saveButton.disabled = false;
+    saveButton.textContent = "保存地址";
   }
-  const now = new Date().toISOString();
-  const { error } = await sb.from("orders").update({
-    address,
-    school,
-    campus,
-    building,
-    exception_note: cleanRecognitionNote(currentOrder?.exception_note || ""),
-    updated_at: now,
-  }).eq("id", orderId);
-  if (error) {
-    if (messageTarget) messageTarget.innerHTML = `<p class="warn">保存失败：${escapeHtml(error.message)}</p>`;
-    if (saveButton) {
-      saveButton.disabled = false;
-      saveButton.textContent = "保存地址";
-    }
-    return;
-  }
-  await insertLog({ orderId, status: "后台编辑地址", note: `${school}/${campus}/${building}；${address}` });
-  await refreshAll();
-  await showOrderDetail(orderId);
-  const refreshedMessage = document.querySelector(`[data-order-address-message="${orderId}"]`);
-  if (refreshedMessage) refreshedMessage.innerHTML = '<p class="success">地址已保存，并同步到取件、配送和水洗标显示。</p>';
+}
+
+function courierSearchKeyword() {
+  return text($("courierSearch")?.value).toLowerCase();
 }
 
 function matchSearch(content) {
-  const keyword = text($("courierSearch")?.value).toLowerCase();
+  const keyword = courierSearchKeyword();
   return !keyword || content.toLowerCase().includes(keyword);
 }
 
@@ -6556,6 +6918,38 @@ function courierTaskQuery(client, table, fields, statusFilter, dateColumn, histo
     "and(updated_at.gte." + start.toISOString() + ",updated_at.lt." + end.toISOString() + ")"].join(","));
 }
 
+function courierHistoryReady(keyword) {
+  const scope = courierTaskScope;
+  return scope?.history && (!scope.historyKeyword || scope.historyKeyword === keyword);
+}
+
+async function readCourierHistoryCandidates(client, term, isCurrent) {
+  const rows = { pickup: [], retries: [], returns: [] };
+  let cursor = null;
+  try {
+    do {
+      const { data, error } = await client.rpc("search_laundry_courier_history", { p_term: term, p_after: cursor });
+      if (!isCurrent()) return null;
+      if (["PGRST202", "42883"].includes(error?.code)) return { legacy: true };
+      if (error) throw error;
+      for (const key of Object.keys(rows)) {
+        if (!Array.isArray(data?.[key])) throw new Error("配送历史返回格式有误");
+        rows[key].push(...data[key]);
+      }
+      if (data.next_cursor && data.next_cursor === cursor) throw new Error("配送历史分页未前进");
+      cursor = data.next_cursor;
+    } while (cursor);
+    return { rows };
+  } catch (error) {
+    return { error };
+  }
+}
+
+function mergeCourierTaskRows(activeRows, historyRows) {
+  if (!historyRows?.length) return activeRows;
+  return [...new Map([...activeRows, ...historyRows].map((row) => [row.id, row])).values()];
+}
+
 function loadCourierTasks({ retryReady } = {}) {
   if (!sb) return;
   const client = sb;
@@ -6564,15 +6958,19 @@ function loadCourierTasks({ retryReady } = {}) {
   return readCourierTasks(client, userId, retryReady).finally(() => { courierTaskReads -= 1; });
 }
 
-async function readCourierTasks(client, userId, retryReady) {
+async function readCourierTasks(client, userId, retryReady, legacyHistory = false) {
   const version = ++courierTaskLoadVersion;
-  const isCurrent = () => version === courierTaskLoadVersion && client === sb && userId === currentUser?.id;
+  const keyword = courierSearchKeyword();
+  const history = Boolean(keyword);
+  const candidateTerm = keyword.split(/\s+/).reduce((longest, term) => term.length > longest.length ? term : longest, "");
+  const fastHistory = history && LAUNDRY_PERFORMANCE_READS_ENABLED && isWashLabelBusinessProject() && !legacyHistory;
+  const isCurrent = () => version === courierTaskLoadVersion && client === sb && userId === currentUser?.id
+    && (!fastHistory || keyword === courierSearchKeyword());
   const list = $("courierRouteTaskList");
   const date = selectedCourierPickupDate() || todayDate();
-  const history = Boolean(text($("courierSearch")?.value));
   if (list && !list.innerHTML) setMessage("courierRouteTaskList", "正在读取配送任务…");
   const read = (table, fields, status, dateColumn) =>
-    loadRowsById(() => courierTaskQuery(client, table, fields, status, dateColumn, history, date));
+    loadRowsById(() => courierTaskQuery(client, table, fields, status, dateColumn, history && !fastHistory, date));
   const returnItemFields = COURIER_ITEM_FIELDS + ",wash_decision,orders(" + COURIER_ORDER_FIELDS + ")";
   if ($("courierOverdue") && (!history || !courierOverdueReady)) {
     loadOrderOverdueSnapshot({ refresh: !history }).then(({ error }) => {
@@ -6582,7 +6980,7 @@ async function readCourierTasks(client, userId, retryReady) {
       if (courierTaskScope?.client === client && courierTaskScope.userId === userId) renderCourierRouteTasks();
     });
   }
-  const [pickup, retries, returns] = await Promise.all([
+  const [pickup, retries, returns, historical] = await Promise.all([
     read("pickup_tasks", "id,status,pickup_date,updated_at,orders(" + COURIER_ORDER_FIELDS + ",order_items(" + COURIER_ITEM_FIELDS + "))",
       "status.in.(待取件,未找到)", "pickup_date"),
     Promise.resolve(retryReady).then(() => isCurrent() && retryPickupSchemaAvailable
@@ -6591,17 +6989,19 @@ async function readCourierTasks(client, userId, retryReady) {
       : { data: [], error: null }),
     read("return_tasks", COURIER_RETURN_FIELDS + ",order_items(" + returnItemFields + ")",
       "status.not.in.(已送达,已取消,异常)", "outbound_date"),
+    fastHistory ? readCourierHistoryCandidates(client, candidateTerm, isCurrent) : null,
   ]);
   if (!isCurrent()) return;
+  if (historical?.legacy) return readCourierTasks(client, userId, retryReady, true);
   courierTaskLoadErrors = [];
-  for (const [label, result] of [["取件", pickup], ["补取", retries], ["送回", returns]]) {
-    if (!result.error) continue;
+  for (const [label, result] of [["取件", pickup], ["补取", retries], ["送回", returns], ["历史", historical]]) {
+    if (!result?.error) continue;
     courierTaskLoadErrors.push(label);
     console.error(`配送员端${label}任务加载失败`, result.error);
   }
-  let pickupRows = pickup.data || [];
-  let retryRows = retries.data || [];
-  let returnRows = returns.data || [];
+  let pickupRows = mergeCourierTaskRows(pickup.data || [], historical?.rows?.pickup);
+  let retryRows = mergeCourierTaskRows(retries.data || [], historical?.rows?.retries);
+  let returnRows = mergeCourierTaskRows(returns.data || [], historical?.rows?.returns);
   let activeLabel = "";
   if (courierDashboardFilter === "pickup-today") {
     pickupRows = pickupRows.filter((task) => PICKUP_OPEN_STATUSES.has(text(task.status)));
@@ -6618,7 +7018,7 @@ async function readCourierTasks(client, userId, retryReady) {
   courierPickupTaskRows = pickupRows;
   courierRetryTaskRows = retryRows;
   courierReturnTaskRows = returnRows;
-  courierTaskScope = courierTaskLoadErrors.length ? null : { client, userId, date, history };
+  courierTaskScope = courierTaskLoadErrors.length ? null : { client, userId, date, history, historyKeyword: fastHistory ? keyword : "" };
   renderCourierRouteTasks();
 
   // A partially delivered order still shows earlier returned items and their proof.
@@ -6955,8 +7355,9 @@ function renderCourierRouteTasks() {
   const futurePickups = openPickups.filter((record) => !courierPickupRecordDue(record, today));
   const selectedDate = selectedCourierPickupDate();
   const activityDate = selectedDate || today;
-  const hasSearch = Boolean(text($("courierSearch")?.value));
-  const historyHint = hasSearch && !courierTaskScope?.history && !courierTaskLoadErrors.length
+  const keyword = courierSearchKeyword();
+  const hasSearch = Boolean(keyword);
+  const historyHint = hasSearch && !courierHistoryReady(keyword) && !courierTaskLoadErrors.length
     ? '<p class="hint" role="status">正在搜索历史任务…</p>' : "";
   const processedPickups = pickupRecords.filter((record) => !courierPickupRecordOpen(record) && (hasSearch || courierPickupRecordFinishedOnDate(record, activityDate)));
   const returnRecords = filteredCourierReturnRecords();
@@ -7038,34 +7439,51 @@ async function saveCourierPickup({ taskId, orderId, status, note, itemId = null 
   const userId = currentUser?.id;
   const isCurrent = () => client === sb && userId === currentUser?.id;
   const now = new Date().toISOString();
+  const task = (retry ? courierRetryTaskRows : courierPickupTaskRows).find((row) => row.id === taskId);
   const taskUpdate = { status, operator_id: currentProfile?.id || null, updated_at: now };
   if (!retry) taskUpdate.exception_note = note;
   if (retry && note) taskUpdate.reason = note;
   const itemStatus = retry ? (status === "已补取" ? "已取件" : "待补取") : status;
   markCourierPickupBusy(taskId);
 
+  let usedTransaction = false;
   try {
-    const itemWrite = client.from("order_items").update({ item_status: itemStatus, updated_at: now });
-    const [taskResult, itemResult, orderResult] = await Promise.all([
-      client.from(retry ? "pickup_retry_tasks" : "pickup_tasks").update(taskUpdate).eq("id", taskId).select("id").maybeSingle(),
-      (retry ? itemWrite.eq("id", itemId) : itemWrite.eq("order_id", orderId).in("item_status", [...PICKUP_OPEN_STATUSES])).select("id,item_status"),
-      !retry && note ? client.from("orders").update({ exception_note: note, updated_at: now }).eq("id", orderId) : {},
-    ]);
+    const committed = await laundryWriteRpc(client, "save_laundry_pickup_status", {
+      p_task_id: taskId, p_order_id: orderId, p_item_id: itemId, p_status: status,
+      p_note: note, p_expected_updated_at: task?.updated_at || null,
+    });
     if (!isCurrent()) return;
-    const failure = taskResult.error || itemResult.error || orderResult.error;
-    if (failure || !taskResult.data || (retry && !itemResult.data?.length)) {
-      throw failure || new Error("这项任务已变化，请核对最新状态。");
+    let changedItems;
+    if (committed) {
+      if (committed.error) throw committed.error;
+      if (!committed.data?.task || !Array.isArray(committed.data.items)) throw new Error("未收到取件保存结果");
+      usedTransaction = true;
+      Object.assign(taskUpdate, committed.data.task);
+      changedItems = committed.data.items;
+    } else {
+      const itemWrite = client.from("order_items").update({ item_status: itemStatus, updated_at: now });
+      const [taskResult, itemResult, orderResult] = await Promise.all([
+        client.from(retry ? "pickup_retry_tasks" : "pickup_tasks").update(taskUpdate).eq("id", taskId).select("id").maybeSingle(),
+        (retry ? itemWrite.eq("id", itemId) : itemWrite.eq("order_id", orderId).in("item_status", [...PICKUP_OPEN_STATUSES])).select("id,item_status"),
+        !retry && note ? client.from("orders").update({ exception_note: note, updated_at: now }).eq("id", orderId) : {},
+      ]);
+      if (!isCurrent()) return;
+      const failure = taskResult.error || itemResult.error || orderResult.error;
+      if (failure || !taskResult.data || (retry && !itemResult.data?.length)) {
+        throw failure || new Error("这项任务已变化，请核对最新状态。");
+      }
+      changedItems = itemResult.data || [];
     }
 
-    const task = (retry ? courierRetryTaskRows : courierPickupTaskRows).find((row) => row.id === taskId);
-    if (task) {
-      Object.assign(task, taskUpdate);
-      const updatedItems = new Map((itemResult.data || []).map((item) => [item.id, item.item_status]));
-      const items = retry ? [relationOne(task.order_items)] : task.orders?.order_items || [];
+    const currentTask = (retry ? courierRetryTaskRows : courierPickupTaskRows).find((row) => row.id === taskId);
+    if (currentTask) {
+      Object.assign(currentTask, taskUpdate);
+      const updatedItems = new Map(changedItems.map((item) => [item.id, item.item_status]));
+      const items = retry ? [relationOne(currentTask.order_items)] : currentTask.orders?.order_items || [];
       for (const item of items) {
         if (updatedItems.has(item.id)) item.item_status = updatedItems.get(item.id);
       }
-      if (!retry && note && task.orders) task.orders.exception_note = note;
+      if (!retry && note && currentTask.orders) currentTask.orders.exception_note = note;
     }
     courierPickupBusyTaskId = "";
     settleCourierTaskUpdate();
@@ -7078,6 +7496,7 @@ async function saveCourierPickup({ taskId, orderId, status, note, itemId = null 
     alert(error?.message || "任务更新失败，正在重新读取。");
     return;
   }
+  if (usedTransaction || !isCurrent()) return;
   try {
     const log = await insertLog({ orderId, itemId, status, note: note || (retry ? "单个水洗标补取完成" : "") });
     if (log?.error) throw log.error;
@@ -7139,7 +7558,9 @@ function selectCourierReturnProof(groupKey, file) {
   if (!String(file.type || "").startsWith("image/")) return alert("请选择照片文件。");
   if (file.size > RETURN_DELIVERY_MAX_BYTES) return alert("照片不能超过 10MB，请降低清晰度后重拍。");
   clearCourierReturnProof(groupKey);
-  courierReturnProofFiles.set(groupKey, { file, previewUrl: URL.createObjectURL(file) });
+  courierReturnProofFiles.set(groupKey, {
+    file, previewUrl: URL.createObjectURL(file), prepared: prepareSelectedPhoto(file),
+  });
   renderCourierRouteTasks();
   requestAnimationFrame(() => document.querySelector(`[data-route-task-card="return-${groupKey}"]`)?.scrollIntoView({ block: "center" }));
 }
@@ -7210,21 +7631,33 @@ async function confirmCourierReturnOrder(groupKey) {
   const taskIds = pendingRecords.map(({ task }) => task.id).filter(Boolean);
   const itemIds = pendingRecords.map(({ item }) => item.id).filter(Boolean);
   const now = new Date().toISOString();
-  let uploadedPath = "";
+  const client = sb;
+  const userId = currentUser?.id;
+  const isCurrent = () => client === sb && userId === currentUser?.id;
+  const taskSignature = taskIds.slice().sort().join(",");
+  const previousAttempt = proofState.deliveryAttempt;
+  let uploadedPath = previousAttempt?.taskSignature === taskSignature ? previousAttempt.path : "";
   let deliveryCommitted = false;
-  const deliveryShortCode = crypto.randomUUID().replace(/-/g, "").slice(0, 10);
+  let transactionMayHaveCommitted = Boolean(uploadedPath);
+  const deliveryShortCode = uploadedPath ? previousAttempt.code : crypto.randomUUID().replace(/-/g, "").slice(0, 10);
   try {
-    const uploadFile = await prepareReturnDeliveryPhoto(proofState.file);
-    if (uploadFile.size > RETURN_DELIVERY_STORED_MAX_BYTES) {
-      throw new Error("照片压缩后仍超过 800KB，请重拍并减少画面内容。");
+    const bucket = client.storage.from(RETURN_DELIVERY_BUCKET);
+    if (!uploadedPath) {
+      const uploadFile = await (proofState.prepared || prepareSelectedPhoto(proofState.file));
+      if (!isCurrent()) return;
+      if (uploadFile.size > RETURN_DELIVERY_STORED_MAX_BYTES) {
+        throw new Error("照片压缩后仍超过 800KB，请重拍并减少画面内容。");
+      }
+      const path = `${group.order.id}/${todayDate()}/${crypto.randomUUID()}-${safeEvidenceFileName(uploadFile.name)}`;
+      const { error: uploadError } = await bucket.upload(path, uploadFile, {
+        contentType: uploadFile.type || "image/jpeg",
+        upsert: false,
+      });
+      if (uploadError) throw new Error(`送达照片上传失败：${uploadError.message}`);
+      uploadedPath = path;
     }
-    uploadedPath = `${group.order.id}/${todayDate()}/${crypto.randomUUID()}-${safeEvidenceFileName(uploadFile.name)}`;
-    const { error: uploadError } = await sb.storage.from(RETURN_DELIVERY_BUCKET).upload(uploadedPath, uploadFile, {
-      contentType: uploadFile.type || "image/jpeg",
-      upsert: false,
-    });
-    if (uploadError) throw new Error(`送达照片上传失败：${uploadError.message}`);
-    const photoUrl = sb.storage.from(RETURN_DELIVERY_BUCKET).getPublicUrl(uploadedPath)?.data?.publicUrl || "";
+    if (!isCurrent()) return;
+    const photoUrl = bucket.getPublicUrl(uploadedPath)?.data?.publicUrl || "";
     if (!photoUrl) throw new Error("没有生成送达照片链接");
 
     const returnUpdate = {
@@ -7235,37 +7668,54 @@ async function confirmCourierReturnOrder(groupKey) {
       operator_id: currentProfile?.id || null,
       updated_at: now,
     };
-    const returnResult = await sb.from("return_tasks").update(returnUpdate).in("id", taskIds);
-    if (returnResult.error) {
-      const missingDeliveryField = /delivery_photo_path|delivery_short_code/i.test(returnResult.error.message);
-      throw new Error(missingDeliveryField ? "请先执行送达照片数据库迁移" : returnResult.error.message);
+    if (canUseLaundryWriteRpcs()) {
+      transactionMayHaveCommitted = true;
+      proofState.deliveryAttempt = { taskSignature, path: uploadedPath, code: deliveryShortCode };
     }
-    const itemResult = await sb.from("order_items").update({ item_status: "已送达", updated_at: now }).in("id", itemIds);
-    if (itemResult.error) {
-      await Promise.all(pendingRecords.map(({ task }) => sb.from("return_tasks").update({
-        status: task.status,
-        delivery_photo_path: task.delivery_photo_path || "",
-        delivery_short_code: task.delivery_short_code || "",
-        delivered_at: task.delivered_at || null,
-        updated_at: new Date().toISOString(),
-      }).eq("id", task.id)));
-      throw new Error(itemResult.error.message);
-    }
-    deliveryCommitted = true;
-
-    if (washAdjustmentSchemaAvailable && itemIds.length) {
-      await sb.from("order_items").update({
-        wash_decision: WASH_DECISION_RETURNED,
-        wash_decision_updated_at: now,
-        updated_at: now,
-      }).in("id", itemIds).eq("wash_decision", WASH_DECISION_RETURN_PENDING);
-    }
-    await sb.rpc("sync_order_flow_state", { target_order_id: group.order.id });
-    await insertLog({
-      orderId: group.order.id,
-      status: "已送达",
-      note: `配送员整单确认本次送达（${itemIds.length}件）；送达照片：${photoUrl}`,
+    const committed = await laundryWriteRpc(client, "commit_laundry_return_delivery", {
+      p_order_id: group.order.id, p_task_ids: taskIds, p_photo_path: uploadedPath, p_short_code: deliveryShortCode,
     });
+    if (committed) {
+      if (committed.error) throw committed.error;
+      if (!committed.data?.delivered_at) throw new Error("未收到送达保存结果，请再次确认");
+      deliveryCommitted = true;
+      returnUpdate.updated_at = returnUpdate.delivered_at = committed.data.delivered_at;
+    } else {
+      if (previousAttempt?.path === uploadedPath) throw new Error("上次送达提交结果仍待确认，请刷新任务核对");
+      transactionMayHaveCommitted = false;
+      delete proofState.deliveryAttempt;
+      const returnResult = await client.from("return_tasks").update(returnUpdate).in("id", taskIds);
+      if (returnResult.error) {
+        const missingDeliveryField = /delivery_photo_path|delivery_short_code/i.test(returnResult.error.message);
+        throw new Error(missingDeliveryField ? "请先执行送达照片数据库迁移" : returnResult.error.message);
+      }
+      const itemResult = await client.from("order_items").update({ item_status: "已送达", updated_at: now }).in("id", itemIds);
+      if (itemResult.error) {
+        await Promise.all(pendingRecords.map(({ task }) => client.from("return_tasks").update({
+          status: task.status,
+          delivery_photo_path: task.delivery_photo_path || "",
+          delivery_short_code: task.delivery_short_code || "",
+          delivered_at: task.delivered_at || null,
+          updated_at: new Date().toISOString(),
+        }).eq("id", task.id)));
+        throw new Error(itemResult.error.message);
+      }
+      deliveryCommitted = true;
+      if (washAdjustmentSchemaAvailable && itemIds.length) {
+        await client.from("order_items").update({
+          wash_decision: WASH_DECISION_RETURNED,
+          wash_decision_updated_at: now,
+          updated_at: now,
+        }).in("id", itemIds).eq("wash_decision", WASH_DECISION_RETURN_PENDING);
+      }
+      await client.rpc("sync_order_flow_state", { target_order_id: group.order.id });
+      if (isCurrent()) await insertLog({
+        orderId: group.order.id,
+        status: "已送达",
+        note: `配送员整单确认本次送达（${itemIds.length}件）；送达照片：${photoUrl}`,
+      });
+    }
+    if (!isCurrent()) return;
     clearCourierReturnProof(groupKey);
     courierReturnBusyTaskId = "";
     const sentIds = new Set(taskIds);
@@ -7282,7 +7732,10 @@ async function confirmCourierReturnOrder(groupKey) {
     settleCourierTaskUpdate();
     showReturnDeliverySuccess(group.order, pendingRecords, photoUrl, returnDeliveryShortUrl(deliveryShortCode));
   } catch (error) {
-    if (uploadedPath && !deliveryCommitted) await sb.storage.from(RETURN_DELIVERY_BUCKET).remove([uploadedPath]);
+    if (!isCurrent()) return;
+    if (uploadedPath && !deliveryCommitted && !transactionMayHaveCommitted) {
+      await client.storage.from(RETURN_DELIVERY_BUCKET).remove([uploadedPath]).catch(console.warn);
+    }
     courierReturnBusyTaskId = "";
     renderCourierRouteTasks();
     alert(deliveryCommitted
@@ -7299,7 +7752,7 @@ function renderFactoryPendingItems() {
       if (workOverdueItem(item.id, key)) overdueCounts[key] += 1;
     }
   }
-  renderWorkOverdueButtons("factory", overdueCounts, factoryOverdueFilter, factoryOverdueReadFailed);
+  renderWorkOverdueButtons("factory", overdueCounts, factoryOverdueFilter, factoryOverdueReadFailed, factoryOverduePending);
   const pendingIn = factoryItemRows.filter((item) => item.item_status === "已取件").length;
   const pendingOut = factoryItemRows.filter(factoryItemNeedsOutbound).length;
   const rows = workRows.filter((item) => {
@@ -7345,7 +7798,7 @@ function renderFactoryPendingItems() {
       ? `<p class="factory-wash-decision ${escapeHtml(item.wash_decision)}">${escapeHtml(washDecisionLabel(item))}${supplement > 0 ? ` · ¥${escapeHtml(supplement)}` : ""}</p>`
       : "";
     return `<article class="task-card compact"><div class="card-head"><h3>${escapeHtml(displayWashLabelBarcode(item.barcode, "未绑定水洗标"))}</h3><span>${escapeHtml(item.item_status)}</span></div>${workOverdueBadge(overdue)}<p>${escapeHtml(order.customer_name || "")} · ${escapeHtml(order.phone || "")}</p><p>${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</p><p>${escapeHtml(item.spec || item.product_name || "")}</p>${decisionTag}<div class="actions factory-item-actions">${canScan ? `<button type="button" data-work-overdue-scan="${mode}">扫码${mode === "factory_in" ? "入库" : "出库"}</button>` : ""}<button class="ghost danger" type="button" data-report-exception="${escapeHtml(item.id)}">上报异常</button></div></article>`;
-  }).join("") || `<p class="factory-pending-empty">${factoryOverdueFilter ? (factoryOverdueReadFailed ? "超时提醒读取失败，请刷新。" : "没有对应的超时物品。") : factoryPendingView ? "当前作业类型暂无待处理物品" : "暂不展示全部物品，避免列表过长。"}</p>`;
+  }).join("") || `<p class="factory-pending-empty">${factoryOverdueFilter ? (factoryOverduePending ? "正在读取超时物品…" : factoryOverdueReadFailed ? "超时提醒读取失败，请刷新。" : "没有对应的超时物品。") : factoryPendingView ? "当前作业类型暂无待处理物品" : "选择待办类型查看明细。"}</p>`;
 }
 
 function selectFactoryPendingView(view) {
@@ -7443,6 +7896,8 @@ function renderFactoryReturnWork() {
   }).join("") || '<p class="factory-pending-empty">没有符合条件的退洗件。</p>';
 }
 
+const FACTORY_PENDING_ITEM_FIELDS = "id,order_id,barcode,item_status,spec,product_name,wash_decision,price_adjustment_type,price_adjustment_amount,orders(customer_name,phone,school,campus,building)";
+
 async function loadFactoryItems() {
   const client = sb;
   const userId = currentUser?.id;
@@ -7450,7 +7905,8 @@ async function loadFactoryItems() {
   const isCurrent = () => client === sb && userId === currentUser?.id && version === factoryItemLoadVersion;
   const returnWork = loadFactoryReturnWork();
   const overdueLoad = $("factoryOverdue") ? loadOrderOverdueSnapshot({ refresh: true }) : null;
-  let query = client.from("order_items").select("*, orders(*)", { count: "exact" }).order("updated_at", { ascending: false });
+  factoryOverduePending = Boolean(overdueLoad);
+  let query = client.from("order_items").select(FACTORY_PENDING_ITEM_FIELDS, { count: "exact" }).order("updated_at", { ascending: false });
   if (factoryDashboardFilter === "pending-in") {
     query = query.eq("item_status", "已取件");
   } else if (factoryDashboardFilter === "pending-out") {
@@ -7458,29 +7914,13 @@ async function loadFactoryItems() {
   } else {
     query = query.in("item_status", ["已取件", ...FACTORY_PENDING_OUT_STATUSES]);
   }
-  const [{ data, error, count }, overdue] = await Promise.all([query.limit(500), overdueLoad]);
+  const { data, error, count } = await query.limit(500);
   if (!isCurrent()) return;
   if (error) {
+    factoryOverduePending = false;
     renderWorkOverdueButtons("factory", {}, factoryOverdueFilter, true);
     return setMessage("factoryItemList", error.message, "warn");
   }
-  const extraRows = [];
-  let extraFailed = false;
-  const existingIds = new Set((data || []).map(({ id }) => id));
-  const missingIds = [...(overdue?.items?.values() || [])]
-    .filter(({ itemId, key }) => !existingIds.has(itemId) && (key === "overdue-record" || key === "overdue-outbound"))
-    .map(({ itemId }) => itemId);
-  for (let offset = 0; offset < missingIds.length; offset += 100) {
-    const result = await client.from("order_items").select("*, orders(*)").in("id", missingIds.slice(offset, offset + 100));
-    if (!isCurrent()) return;
-    if (result.error) {
-      extraFailed = true;
-      break;
-    }
-    extraRows.push(...(result.data || []));
-  }
-  factoryOverdueExtraRows = extraRows;
-  factoryOverdueReadFailed = Boolean(overdue?.error) || extraFailed;
   let rows = data || [];
   let activeLabel = "";
   let queueTitle = "待处理概览";
@@ -7500,6 +7940,27 @@ async function loadFactoryItems() {
   factoryItemRows = rows;
   factoryItemTotalCount = count ?? rows.length;
   if (factoryDashboardFilter && $("factoryPendingPanel")) $("factoryPendingPanel").open = true;
+  renderFactoryPendingItems();
+  const overdue = await overdueLoad;
+  if (!isCurrent()) return;
+  const extraRows = [];
+  let extraFailed = false;
+  const existingIds = new Set((data || []).map(({ id }) => id));
+  const missingIds = [...(overdue?.items?.values() || [])]
+    .filter(({ itemId, key }) => !existingIds.has(itemId) && (key === "overdue-record" || key === "overdue-outbound"))
+    .map(({ itemId }) => itemId);
+  for (let offset = 0; offset < missingIds.length; offset += 100) {
+    const result = await client.from("order_items").select(FACTORY_PENDING_ITEM_FIELDS).in("id", missingIds.slice(offset, offset + 100));
+    if (!isCurrent()) return;
+    if (result.error) {
+      extraFailed = true;
+      break;
+    }
+    extraRows.push(...(result.data || []));
+  }
+  factoryOverdueExtraRows = extraRows;
+  factoryOverdueReadFailed = Boolean(overdue?.error) || extraFailed;
+  factoryOverduePending = false;
   renderFactoryPendingItems();
   await returnWork;
 }
@@ -7616,18 +8077,14 @@ async function performFactoryWorkAction(context, message, files = []) {
   const photoPaths = [];
   let photoCommitPossible = false;
   try {
-    for (const [index, file] of photos.entries()) {
-      setMessage("factoryWorkMessageStatus", `正在上传第 ${index + 1}/${photos.length} 张照片…`);
-      const prepared = await prepareReturnDeliveryPhoto(file);
+    const evidencePaths = photos.length ? await uploadEvidencePhotos({
+      files: photos, bucket: context.client.storage.from("exception-evidence"), isCurrent, uploadedPaths: photoPaths,
+      makePath: (file) => `${context.ticket.order_id}/factory-reply/${context.ticket.id}/${crypto.randomUUID()}-${safeEvidenceFileName(file.name)}`,
+      onProgress: (done, total) => setMessage("factoryWorkMessageStatus", `已上传 ${done}/${total} 张照片…`),
+    }) : [];
+    if (photos.length) {
       if (!isCurrent()) return;
-      if (prepared.size > RETURN_DELIVERY_STORED_MAX_BYTES) throw new Error(`${file.name} 压缩后仍超过 800KB，请换一张图片重试。`);
-      const path = `${context.ticket.order_id}/factory-reply/${context.ticket.id}/${crypto.randomUUID()}-${safeEvidenceFileName(prepared.name)}`;
-      const { error } = await context.client.storage.from("exception-evidence").upload(path, prepared, {
-        contentType: prepared.type, upsert: false,
-      });
-      if (error) throw new Error(`第 ${index + 1} 张上传失败：${error.message}`);
-      photoPaths.push(path);
-      if (!isCurrent()) return;
+      setMessage("factoryWorkMessageStatus", "正在保存处理结果…");
     }
     const request = {
       p_ticket_id: context.ticket.id,
@@ -7636,7 +8093,7 @@ async function performFactoryWorkAction(context, message, files = []) {
     };
     photoCommitPossible = photoPaths.length > 0;
     const { data, error } = photoCommitPossible
-      ? await context.client.rpc("reply_to_factory_exception_with_photos", { ...request, p_evidence_paths: photoPaths })
+      ? await context.client.rpc("reply_to_factory_exception_with_photos", { ...request, p_evidence_paths: evidencePaths })
       : await context.client.rpc("act_on_factory_exception", { ...request, p_action: context.action });
     if (error) {
       if (["PGRST202", "42883", "40001", "42501", "22023", "P0001"].includes(error.code)) photoCommitPossible = false;
@@ -8196,6 +8653,13 @@ function factoryDailyTime(value) {
     : "";
 }
 
+function compareFactoryBatchScans(left, right) {
+  if (left.batch_key && left.batch_key === right.batch_key && left.batch_position && right.batch_position) {
+    return left.batch_position - right.batch_position;
+  }
+  return Date.parse(left.created_at) - Date.parse(right.created_at);
+}
+
 function renderFactoryDailyItems(group) {
   return group.scans.map((record) => {
     const item = record.item || {};
@@ -8240,7 +8704,7 @@ function rebuildFactoryLabelBatchFromSelection() {
   const activeBatch = factoryDailyOutboundBatches.find((batch) => batch.key === factoryDailyActiveOutboundBatchKey);
   (activeBatch?.scans || [])
     .filter((record) => selectedGroupKeys.has(`${factoryDailyBatchKey(record)}:${factoryDailyOrderKey(record)}`))
-    .sort((left, right) => new Date(left.created_at) - new Date(right.created_at))
+    .sort(compareFactoryBatchScans)
     .forEach((record) => {
       factoryLabelBatch.push(factoryLabelData({ ...record.item, orders: record.order }, record.created_at));
     });
@@ -8392,17 +8856,22 @@ function toggleFactoryDailyPanel(forceExpanded = null) {
   button.textContent = expanded ? "收起" : "展开";
 }
 
+let factoryDailyScanLoadVersion = 0;
+
 async function loadFactoryDailyScans() {
   if (!$("factoryTodayInList") && !$("factoryTodayOutList")) return;
   const range = factoryTodayRange();
-  const supportsBatchKey = await detectFactoryScanBatchSchemaAvailability();
-  const { data, error } = await sb
+  const client = sb;
+  const userId = currentUser?.id;
+  const version = ++factoryDailyScanLoadVersion;
+  const { data, error } = await client
     .from("factory_scans")
-    .select(`id,item_id,barcode,scan_type,created_at${supportsBatchKey ? ",batch_key" : ""},order_items(*,orders(*))`)
+    .select("*,order_items(id,order_id,barcode,spec,product_name,item_status,updated_at,orders(id,order_no,customer_name,phone,school,campus,building))")
     .gte("created_at", range.start)
     .lt("created_at", range.end)
     .order("created_at", { ascending: true })
     .limit(2000);
+  if (client !== sb || userId !== currentUser?.id || version !== factoryDailyScanLoadVersion) return;
   if (error) {
     const message = `<p class="warn">今日清单加载失败：${escapeHtml(error.message)}</p>`;
     if ($("factoryTodayInList")) $("factoryTodayInList").innerHTML = message;
@@ -8539,7 +9008,13 @@ async function queueFactoryBarcode(value, source = "扫码") {
   if ($("barcodeInput")) $("barcodeInput").value = "";
   renderFactoryScanQueue();
   setFactoryScanFeedback(`正在核对 ${barcode} 的洗护状态…`, "processing");
-  const { data: item, error } = await sb.from("order_items").select("*").eq("barcode", barcode).maybeSingle();
+  const client = sb;
+  const userId = currentUser?.id;
+  const [{ data: item, error }] = await Promise.all([
+    client.from("order_items").select("*").eq("barcode", barcode).maybeSingle(),
+    detectSettlementSchemaAvailability(), loadSettlementCatalog(),
+  ]);
+  if (client !== sb || currentUser?.id !== userId) return false;
   if (error || !item) {
     const failedIndex = factoryScanQueue.indexOf(entry);
     if (failedIndex >= 0) factoryScanQueue.splice(failedIndex, 1);
@@ -9487,6 +9962,54 @@ async function processManualFactoryScan() {
   await queueFactoryBarcode(barcode, "手动输入");
 }
 
+async function commitFactoryScanEntries(client, scanType, queued, accept, isCurrent) {
+  let requireBatchRpc = queued.some((entry) => entry.submittedViaBatchRpc);
+  const batches = new Map();
+  for (const entry of queued) {
+    if (!batches.has(entry.submitBatchKey)) batches.set(entry.submitBatchKey, []);
+    batches.get(entry.submitBatchKey).push(entry);
+  }
+  for (const [batchKey, entries] of batches) {
+    for (let offset = 0; offset < entries.length; offset += FACTORY_SCAN_COMMIT_CHUNK_SIZE) {
+      if (!isCurrent()) return true;
+      const chunk = entries.slice(offset, offset + FACTORY_SCAN_COMMIT_CHUNK_SIZE);
+      setFactoryScanFeedback(`正在统一${scanType === "factory_in" ? "入库" : "出库"}：${chunk.at(-1).submitPosition} 件已提交，等待确认…`, "processing");
+      let response;
+      try {
+        response = await laundryWriteRpc(client, "commit_factory_scan_batch", {
+          p_batch_key: batchKey,
+          p_scan_type: scanType,
+          p_entries: chunk.map((entry) => ({
+            barcode: entry.barcode,
+            position: entry.submitPosition,
+            settlement_category: entry.settlementCategory,
+            settlement_other_name: entry.settlementOtherName,
+            settlement_other_unit: entry.settlementOtherUnit,
+            settlement_cost: entry.settlementCostSnapshot,
+          })),
+        });
+      } catch (error) {
+        chunk.forEach((entry) => { entry.submittedViaBatchRpc = true; });
+        throw error;
+      }
+      if (!response) {
+        if (requireBatchRpc) throw new Error("原批次仍待确认，请稍后重试");
+        return false;
+      }
+      requireBatchRpc = true;
+      chunk.forEach((entry) => { entry.submittedViaBatchRpc = true; });
+      if (response.error) throw response.error;
+      if (!Array.isArray(response.data) || response.data.length !== chunk.length || response.data.some((row, index) =>
+        row.barcode !== chunk[index].barcode || Number(row.position) !== chunk[index].submitPosition ||
+        !["saved", "blocked", "failed"].includes(row.state))) {
+        throw new Error("未收到完整提交结果，请使用原批次重试");
+      }
+      response.data.forEach((row, index) => accept(row, chunk[index]));
+    }
+  }
+  return true;
+}
+
 async function submitFactoryScanBatch() {
   if (!factoryScanMode) return factoryScanFailure("", "请先选择批量入库或批量出库模式");
   if (!factoryScanQueue.length || factoryScanBusy) return false;
@@ -9506,60 +10029,88 @@ async function submitFactoryScanBatch() {
   }
   const scanType = factoryScanMode;
   const batchKey = crypto.randomUUID();
-  const queued = factoryScanQueue.map((entry) => ({ ...entry }));
+  const queued = factoryScanQueue.map((entry, index) => ({
+    ...entry,
+    submitBatchKey: entry.submitBatchKey || batchKey,
+    submitPosition: entry.submitPosition || index + 1,
+  }));
+  const client = sb;
+  const userId = currentUser?.id;
+  const isCurrent = () => client === sb && userId === currentUser?.id;
   const completed = [];
-  const failed = [];
+  const failed = new Set(queued);
   let blockedReturns = 0;
+  let unconfirmed = false;
   stopScanner();
   factoryScanBusy = true;
   updateFactoryScanModeUi();
   try {
-    for (let index = 0; index < queued.length; index += 1) {
-      const entry = queued[index];
-      setFactoryScanFeedback(
-        `正在统一${scanType === "factory_in" ? "入库" : "出库"}：${index + 1}/${queued.length} · ${entry.barcode}`,
-        "processing",
-      );
-      let returnBlocked = false;
-      const succeeded = await factoryScan(scanType, entry.barcode, {
-        source: "整批提交",
-        batchKey,
-        entry,
-        onReturnBlocked: () => { returnBlocked = true; },
-        batchCommit: true,
-        suppressRefresh: true,
-      });
-      if (succeeded) completed.push(entry);
-      else if (returnBlocked) blockedReturns += 1;
-      else failed.push(entry);
+    const usedBatchRpc = await commitFactoryScanEntries(client, scanType, queued, (row, entry) => {
+      if (!isCurrent()) return;
+      if (row.state === "saved") {
+        completed.push(entry);
+        failed.delete(entry);
+        addFactoryScanHistory(`${entry.barcode} 已${scanType === "factory_in" ? "入库" : "出库"}`, "success");
+      } else if (row.state === "blocked") {
+        blockedReturns += 1;
+        failed.delete(entry);
+        rejectFactoryReturnScan({ spec: row.item_name, wash_decision_reason: row.reason }, entry.barcode, row);
+      } else {
+        factoryScanFailure(entry.barcode, row.message || "处理失败，请重试");
+      }
+    }, isCurrent);
+    if (!usedBatchRpc && isCurrent()) {
+      for (const entry of queued) {
+        if (!isCurrent()) break;
+        let returnBlocked = false;
+        const succeeded = await factoryScan(scanType, entry.barcode, {
+          source: "整批提交",
+          batchKey: entry.submitBatchKey,
+          entry,
+          onReturnBlocked: () => { returnBlocked = true; },
+          batchCommit: true,
+          suppressRefresh: true,
+        });
+        if (succeeded) completed.push(entry);
+        if (returnBlocked) blockedReturns += 1;
+        if (succeeded || returnBlocked) failed.delete(entry);
+      }
+    }
+  } catch (error) {
+    unconfirmed = true;
+    if (isCurrent()) {
+      addFactoryScanHistory(error?.message || "请求中断，条码已保留，请使用原批次重试。", "error");
     }
   } finally {
-    factoryScanQueue.length = 0;
-    factoryScanQueue.push(...failed);
-    factoryProcessedBarcodes.clear();
-    failed.forEach((entry) => factoryProcessedBarcodes.add(entry.barcode));
-    factoryScanSuccessCount = completed.length;
-    factoryScanFailureCount = failed.length + blockedReturns;
-    factoryScanBusy = false;
-    renderFactoryScanQueue();
+    if (isCurrent()) {
+      factoryScanQueue.length = 0;
+      factoryScanQueue.push(...failed);
+      factoryProcessedBarcodes.clear();
+      failed.forEach((entry) => factoryProcessedBarcodes.add(entry.barcode));
+      factoryScanSuccessCount = completed.length;
+      factoryScanFailureCount = failed.size + blockedReturns;
+      factoryScanBusy = false;
+      renderFactoryScanQueue();
+    }
   }
+  if (!isCurrent()) return false;
   factoryDailyActiveTab = scanType === "factory_in" ? "in" : "out";
-  await refreshFactoryAfterScan();
   if (completed.length && !blockedReturns) notifyFactoryScan(true);
-  if (failed.length || blockedReturns) {
+  if (failed.size || blockedReturns) {
     const blockedMessage = blockedReturns ? ` 已拦截并移除 ${blockedReturns} 件退洗或退单物品，请分开放置。` : "";
-    const failedMessage = failed.length ? ` ${failed.length} 件处理失败，条码已保留，请查看记录后重试。` : "";
+    const failedMessage = failed.size ? ` ${failed.size} 件${unconfirmed ? "未确认结果，条码已保留，请使用原批次重试" : "处理失败，条码已保留，请查看记录后重试"}。` : "";
     setFactoryScanFeedback(
-      `整批处理完成：成功 ${completed.length} 件。${blockedMessage}${failedMessage}`,
+      `整批结果：成功 ${completed.length} 件。${blockedMessage}${failedMessage}`,
       "error",
     );
   } else {
     setFactoryScanFeedback(
-      `整批${scanType === "factory_in" ? "入库" : "出库"}完成，共 ${completed.length} 件。已更新今日清单。`,
+      `整批${scanType === "factory_in" ? "入库" : "出库"}完成，共 ${completed.length} 件。正在更新今日清单。`,
       "success",
     );
   }
-  return failed.length === 0;
+  refreshFactoryAfterScan().catch(console.warn);
+  return failed.size === 0;
 }
 
 function undoLastFactoryScan() {
@@ -9896,15 +10447,17 @@ function bindEvents() {
   on("factoryDailyCollapseBtn", "click", () => toggleFactoryDailyPanel());
   on("factoryItemSearch", "input", renderFactoryPendingItems);
   on("factoryItemStatusFilter", "change", renderFactoryPendingItems);
-  on("courierSearch", "input", () => {
+  on("courierSearch", "input", (event) => {
     clearTimeout(courierSearchTimer);
+    if (event.isComposing) return;
     courierActivePickupAreaKey = "";
     renderCourierRouteTasks();
-    if (text($("courierSearch")?.value) && !courierTaskScope?.history) {
-      courierSearchTimer = setTimeout(() => {
-        if (text($("courierSearch")?.value) && !courierTaskScope?.history) loadCourierTasks();
-      }, 350);
-    }
+    const keyword = courierSearchKeyword();
+    if (!keyword && courierTaskScope?.historyKeyword) return loadCourierTasks();
+    if (!keyword || courierHistoryReady(keyword)) return;
+    courierSearchTimer = setTimeout(() => {
+      if (keyword === courierSearchKeyword() && !courierHistoryReady(keyword)) loadCourierTasks();
+    }, 350);
   });
   on("courierPickupDate", "change", () => {
     courierDashboardFilter = "";
@@ -10128,6 +10681,12 @@ function bindEvents() {
     if (image) window.open(image.dataset.fullImage, "_blank", "noopener,noreferrer");
   });
   document.addEventListener("change", (event) => {
+    const orderPhotoInput = event.target.closest("[data-order-photo-files]");
+    if (orderPhotoInput) {
+      const files = Array.from(orderPhotoInput.files || []);
+      if (files.length <= 6 && files.every(validOrderPhoto)) files.forEach(prepareSelectedPhoto);
+      return;
+    }
     const returnProofInput = event.target.closest("[data-return-proof]");
     if (returnProofInput) {
       selectCourierReturnProof(returnProofInput.dataset.returnProof, returnProofInput.files?.[0]);
@@ -10207,9 +10766,8 @@ function bindEvents() {
 }
 
 if ("serviceWorker" in navigator) {
-navigator.serviceWorker
-    .register("./sw.js?v=125", { updateViaCache: "none" })
-    .then((registration) => registration.update())
+  navigator.serviceWorker
+    .register(`./sw.js?v=${encodeURIComponent(APP_BUILD)}`, { updateViaCache: "none" })
     .catch(() => {});
 }
 

@@ -8,12 +8,13 @@ const source = readFileSync(join(__dirname, '../app.js'), 'utf8');
 const startup = source.lastIndexOf('\nif ("serviceWorker" in navigator)');
 assert.ok(startup > 0);
 
-function setup(tasks, failingTable) {
+function setup(tasks, failingTable, historyRpc) {
   const panel = { innerHTML: '' };
   const search = {value: ''};
   const errors = [];
   const reads = [];
   const client = {
+    rpc: historyRpc,
     from(table) {
       return {
         select() { return this; },
@@ -59,7 +60,8 @@ function setup(tasks, failingTable) {
     },
     console: { error: (...args) => errors.push(args) },
   });
-  vm.runInContext(source.slice(0, startup), context);
+  const app = source.slice(0, startup);
+  vm.runInContext(historyRpc ? app.replace("const LAUNDRY_PERFORMANCE_READS_ENABLED = false", "const LAUNDRY_PERFORMANCE_READS_ENABLED = true") : app, context);
   vm.runInContext(`sb = client;
     currentUser = { id: 'courier' };
     retryPickupSchemaAvailable = true;
@@ -138,6 +140,45 @@ test('a keyword still searches past the initial page of historical tasks', async
   assert.match(panel.innerHTML, /早期记录/);
   assert.deepEqual(reads.filter(([table, , scope]) => table === 'pickup_tasks' && !scope).map(([, after]) => after),
     [undefined, '0299', '0599', '0899']);
+});
+
+test('gated history search pages candidates and retains exact phrase matches without reading all historical tasks', async () => {
+  const tasks = oldTasks('已取件');
+  const matching = { ...tasks.at(-1), orders: order('old-1', '客户旧订单 东区') };
+  const nearMatch = { ...tasks.at(-2), orders: order('old-2', '客户旧订单 其他') };
+  const calls = [];
+  const s = setup({ pickup_tasks: tasks }, undefined, async (name, input) => {
+    calls.push([name, input.p_term, input.p_after]);
+    return { data: input.p_after
+      ? { pickup: [matching], retries: [], returns: [], next_cursor: null }
+      : { pickup: [nearMatch], retries: [], returns: [], next_cursor: 'next' } };
+  });
+  s.search.value = '客户旧订单 东区';
+  await s.context.loadCourierTasks();
+  assert.match(s.panel.innerHTML, /客户旧订单 东区/);
+  assert.doesNotMatch(s.panel.innerHTML, /客户旧订单 其他/);
+  assert.ok(s.reads.every(([, , scope]) => scope));
+  assert.deepEqual(calls, [
+    ['search_laundry_courier_history', '客户旧订单', null],
+    ['search_laundry_courier_history', '客户旧订单', 'next'],
+  ]);
+});
+
+test('candidate results for an older search cannot replace a newer term', async () => {
+  let completeOldSearch;
+  const oldSearch = new Promise((resolve) => { completeOldSearch = resolve; });
+  function result(name) {
+    return { data: { pickup: [{ id: name, status: '已取件', orders: order(name, name) }], retries: [], returns: [] } };
+  }
+  const s = setup({}, undefined, async (_name, params) => params.p_term === '旧搜索' ? oldSearch : result('新搜索'));
+  s.search.value = '旧搜索';
+  const pending = s.context.loadCourierTasks();
+  s.search.value = '新搜索';
+  await s.context.loadCourierTasks();
+  completeOldSearch(result('旧搜索'));
+  await pending;
+  assert.match(s.panel.innerHTML, /新搜索/);
+  assert.doesNotMatch(s.panel.innerHTML, /旧搜索/);
 });
 
 test('a confirmed pickup updates the displayed list while the audit request is still pending', async () => {
