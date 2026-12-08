@@ -1798,8 +1798,7 @@ body.has-access .layout {
   line-height: 1.45;
 }
 
-.courier-return-proof-picker img,
-.courier-return-proof-complete img {
+.courier-return-proof-picker img {
   width: 58px;
   height: 58px;
   border: 1px solid #b8dec9;
@@ -1809,7 +1808,7 @@ body.has-access .layout {
 }
 
 .courier-return-proof-picker label,
-.courier-return-proof-complete a {
+.courier-return-proof-actions :is(a, button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1842,7 +1841,7 @@ body.has-access .layout {
 
 .courier-return-proof-complete {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
   margin: 8px 0;
@@ -1852,9 +1851,15 @@ body.has-access .layout {
   background: #f1faf5;
 }
 
-.courier-return-proof-complete > div {
+.courier-return-proof-complete > div:first-child {
   display: grid;
   gap: 2px;
+}
+
+.courier-return-proof-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .courier-card-secondary-actions {
@@ -4578,11 +4583,7 @@ code {
   }
 
   .courier-return-proof-complete {
-    grid-template-columns: 48px minmax(0, 1fr);
-  }
-
-  .courier-return-proof-complete a {
-    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

@@ -7093,10 +7093,10 @@ function collectOrderImages(order) {
   return [...new Set(items.flatMap((item) => text(item.image_links).split(/[\n,，\s]+/).filter((url) => /^https?:\/\//i.test(url))))];
 }
 
-function previewButton(key, images) {
+function previewButton(key, images, label = "看图片") {
   if (!images.length) return "";
   imagePreviewMap.set(key, images);
-  return `<button class="ghost" type="button" data-preview-images="${escapeHtml(key)}">看图片</button>`;
+  return `<button class="ghost" type="button" data-preview-images="${escapeHtml(key)}">${escapeHtml(label)}</button>`;
 }
 
 function ensureImageDialog() {
@@ -7529,6 +7529,9 @@ function renderCourierReturnCard(group, processed = false) {
     ? records.filter(({ task }) => text(task.delivery_photo_path) === text(deliveredRecord.task.delivery_photo_path))
     : [];
   const deliveredMessage = deliveredPhotoUrl ? courierReturnOrderMessage(order, deliveredBatchRecords, deliveredShareUrl) : "";
+  const deliveredProofButton = !pendingRecords.length && deliveredPhotoUrl
+    ? previewButton(`return-proof-${group.key}`, [deliveredPhotoUrl], "查看送达照片")
+    : "";
   return `<article class="task-card courier-order-card courier-route-card courier-return-card ${allDelivered ? "done" : ""} ${hasException && !pendingRecords.length ? "alert" : ""}" data-route-task-card="return-${escapeHtml(group.key)}" ${groupBusy ? 'aria-busy="true"' : ""}>
     <div class="card-head"><h3>${escapeHtml(order.customer_name)} · ${escapeHtml(order.phone)}</h3><span>${escapeHtml(groupBusy ? "提交中…" : cardStatus)}</span></div>
     <p class="courier-card-summary">本单 ${records.length} 件｜订单号：${escapeHtml(order.order_no || "")}</p>
@@ -7550,7 +7553,13 @@ function renderCourierReturnCard(group, processed = false) {
       </div>
       <button class="courier-return-confirm" type="button" data-confirm-return-order="${escapeHtml(group.key)}" ${proofState && !groupBusy ? "" : "disabled"}>${groupBusy ? "正在上传并确认…" : `上传照片并整单确认送达（${pendingRecords.length}件）`}</button>
       <p>只确认本次已经出库的 ${pendingRecords.length} 件；尚未出库的物品不会提前送达。</p>
-    </div>` : deliveredPhotoUrl ? `<div class="courier-return-proof-complete"><img src="${escapeHtml(deliveredPhotoUrl)}" alt="送达照片" /><div><strong>整单已送达</strong><span>送达照片已保存，可再次通知学生。</span></div><a class="button-link" href="${smsComposeHref(order.phone || "", deliveredMessage)}">发送已送达短信</a></div>` : ""}
+    </div>` : deliveredProofButton ? `<div class="courier-return-proof-complete">
+      <div><strong>整单已送达</strong><span>送达照片已保存，可再次通知学生。</span></div>
+      <div class="courier-return-proof-actions">
+        ${deliveredProofButton}
+        <a class="button-link" href="${smsComposeHref(order.phone || "", deliveredMessage)}">发送已送达短信</a>
+      </div>
+    </div>` : ""}
     <div class="actions courier-card-secondary-actions"><a class="button-link" href="tel:${escapeHtml(order.phone || "")}">打电话</a>${imageBtn}<button class="ghost" type="button" data-detail="${escapeHtml(order.id)}">详情</button></div>
   </article>`;
 }

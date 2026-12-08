@@ -83,6 +83,30 @@ function order(id, customer_name) {
   return { id, customer_name, school: '师大', campus: '东区', building: '2栋', order_items: [] };
 }
 
+test('completed courier cards expose the proof only through a click and keep the SMS link', () => {
+  const { context } = setup({});
+  const photoUrl = 'https://example.invalid/delivery-proof.jpg';
+  context.client.storage = {
+    from(bucket) {
+      assert.equal(bucket, 'return-delivery-proof');
+      return { getPublicUrl: () => ({ data: { publicUrl: photoUrl } }) };
+    },
+  };
+  const html = context.renderCourierReturnCard({
+    key: 'delivered-order',
+    order: order('delivered-order', '测试客户'),
+    records: [{ item: { barcode: '261208001' }, task: {
+      id: 'delivered-task', status: '已送达', delivery_photo_path: 'fixture.jpg', delivery_short_code: '123456789a',
+    } }],
+  }, true);
+  assert.doesNotMatch(html, /<img\b/);
+  assert.match(html, /data-preview-images="return-proof-delivered-order">查看送达照片/);
+  assert.match(html, /发送已送达短信/);
+  assert.match(decodeURIComponent(html), /p\.html\?env=temporary&c=123456789a/);
+  const stored = vm.runInContext('imagePreviewMap.get("return-proof-delivered-order")', context);
+  assert.deepEqual(Array.from(stored), [photoUrl]);
+});
+
 test('initial load skips old tasks and preserves future pickups and partial deliveries', async () => {
   const { context, panel, reads } = setup({
     pickup_tasks: [
