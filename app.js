@@ -6717,23 +6717,29 @@ async function showOrderDetail(orderId, { canPaint = () => true, orderResult: sa
   }
 }
 
+function deliveryProofFromNote(note) {
+  if (!note?.startsWith("配送员整单确认本次送达")) return null;
+  const match = /[；;]\s*(送达凭证|送达照片)[：:]\s*(\S+)\s*$/.exec(note);
+  if (!match) return null;
+  const [, label, value] = match;
+  const code = /^[a-f0-9]{10}$/i.test(value) ? value.toLowerCase() : "";
+  const url = !code && label === "送达照片" ? legacyDeliveryPhotoUrl(value) : "";
+  return code || url ? { code, url, note: note.slice(0, match.index).replace("配送员整单确认本次送达", "配送员整单确认送达") } : null;
+}
+
+function renderInlineDeliveryProof(proof) {
+  if (!proof) return "";
+  return `<details class="inline-delivery-proof" data-inline-delivery-proof data-proof-code="${escapeHtml(proof.code)}" data-proof-url="${escapeHtml(proof.url)}">
+    <summary>查看送达凭证</summary>
+    <div class="inline-delivery-proof-content" data-inline-proof-content aria-live="polite"></div>
+  </details>`;
+}
+
 function renderOrderTimelineNote({ status, note }) {
   if (!note) return "";
-  const deliveryNote = note.startsWith("配送员整单确认本次送达");
-  const displayNote = deliveryNote ? note.replace("配送员整单确认本次送达", "配送员整单确认送达") : note;
-  if (status === "已送达" && deliveryNote) {
-    const proof = /[；;]\s*(送达凭证|送达照片)[：:]\s*(\S+)\s*$/.exec(displayNote);
-    if (proof) {
-      const [, label, value] = proof;
-      const href = /^[a-f0-9]{10}$/i.test(value)
-        ? returnDeliveryShortUrl(value.toLowerCase())
-        : label === "送达照片" ? legacyDeliveryPhotoUrl(value) : "";
-      if (href) {
-        return `<p>${escapeHtml(displayNote.slice(0, proof.index))} · <a class="inline-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">查看送达凭证</a></p>`;
-      }
-    }
-  }
-  return `<p>${escapeHtml(displayNote)}</p>`;
+  const proof = status === "已送达" ? deliveryProofFromNote(note) : null;
+  const displayNote = proof?.note || note.replace(/^配送员整单确认本次送达/, "配送员整单确认送达");
+  return `<p>${escapeHtml(displayNote)}</p>${renderInlineDeliveryProof(proof)}`;
 }
 
 function legacyDeliveryPhotoUrl(value) {
@@ -10578,6 +10584,9 @@ function renderStudentOrder(order) {
   const uniqueItems = order.items.filter((item, index, array) =>
     array.findIndex((other) => `${other.barcode}-${other.spec}-${other.product_name}` === `${item.barcode}-${item.spec}-${item.product_name}`) === index,
   );
+  const proofInNote = deliveryProofFromNote(order.latest_note);
+  const proof = proofInNote || (order.logs || []).reduce((latest, log) =>
+    (log.status === "已送达" && deliveryProofFromNote(log.note)) || latest, null);
   return `<article class="task-card student-order-card">
     <div class="card-head">
       <h3>${escapeHtml(order.customer_name)} · ${escapeHtml(order.order_no)}</h3>
@@ -10588,9 +10597,48 @@ function renderStudentOrder(order) {
       ${uniqueItems.map((item) => `<p>水洗标：${escapeHtml(displayWashLabelBarcode(item.barcode, "未生成"))}｜${escapeHtml(item.spec || item.product_name || "")}｜${escapeHtml(item.item_status || "")}</p>`).join("")}
     </div>
     ${renderStudentTimeline(order)}
-    ${order.latest_note ? `<p class="hint">最新记录：${escapeHtml(order.latest_note)}</p>` : ""}
+    ${order.latest_note ? `<p class="hint">最新记录：${escapeHtml(proofInNote?.note || order.latest_note)}</p>` : ""}
+    ${renderInlineDeliveryProof(proof)}
     <p>客服电话：<a class="inline-link" href="tel:${AFTER_SALES_PHONE}">${AFTER_SALES_PHONE}</a></p>
   </article>`;
+}
+
+async function readDeliveryProof(client, code) {
+  const { data, error } = await client.rpc("get_return_delivery_proof", { target_code: code });
+  if (error) throw error;
+  return Array.isArray(data) ? data[0] : null;
+}
+
+async function loadInlineDeliveryProof(details) {
+  const content = details.querySelector("[data-inline-proof-content]");
+  if (!sb || !details.open || !content || content.dataset.loading || content.querySelector("img")) return;
+  const client = sb;
+  const isCurrent = () => client === sb && details.isConnected;
+  content.dataset.loading = "true";
+  content.textContent = "正在读取送达照片…";
+  try {
+    const proof = details.dataset.proofCode ? await readDeliveryProof(client, details.dataset.proofCode) : null;
+    if (!isCurrent() || !details.open) return;
+    const url = details.dataset.proofUrl || returnDeliveryPhotoUrl(proof);
+    if (!url) {
+      content.textContent = "这张送达照片已无法查看。";
+      return;
+    }
+    const image = document.createElement("img");
+    image.className = "inline-delivery-proof-photo";
+    image.alt = "送达照片";
+    const loaded = new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = reject;
+    });
+    image.src = url;
+    await loaded;
+    if (isCurrent()) content.replaceChildren(image);
+  } catch {
+    if (isCurrent()) content.textContent = "照片读取失败，可以收起后重试。";
+  } finally {
+    delete content.dataset.loading;
+  }
 }
 
 async function loadDeliveryProof() {
@@ -10603,9 +10651,8 @@ async function loadDeliveryProof() {
     return;
   }
   state.textContent = "正在读取送达照片…";
-  const { data, error } = await sb.rpc("get_return_delivery_proof", { target_code: code });
-  const proof = Array.isArray(data) ? data[0] : null;
-  if (error || !proof?.delivery_photo_path) {
+  const proof = await readDeliveryProof(sb, code).catch(() => null);
+  if (!proof?.delivery_photo_path) {
     state.textContent = "没有找到该送达凭证，链接可能有误或照片已失效。";
     state.className = "warn";
     return;
@@ -10661,6 +10708,11 @@ async function trackByPhone() {
 }
 
 function bindEvents() {
+  document.addEventListener("toggle", (event) => {
+    if (event.target.matches?.("[data-inline-delivery-proof]") && event.target.open) {
+      void loadInlineDeliveryProof(event.target);
+    }
+  }, true);
   $("orderDialog")?.addEventListener("close", () => {
     if (activeWashAdjustmentSelect) activeWashAdjustmentSelect.value = activeWashAdjustmentSelect.dataset.originalStatus || "待取件";
     activeWashAdjustmentSelect = null;

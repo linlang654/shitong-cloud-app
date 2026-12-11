@@ -2881,6 +2881,35 @@ button.danger,
   font-weight: 900;
 }
 
+.inline-delivery-proof {
+  margin: 6px 0;
+}
+
+.inline-delivery-proof > summary {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--orange-deep);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.inline-delivery-proof-content {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.inline-delivery-proof-photo {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(100%, 640px);
+  max-height: 65vh;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
 #orderDialogBody {
   padding: 12px;
 }
