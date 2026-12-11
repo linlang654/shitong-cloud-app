@@ -6701,13 +6701,10 @@ async function showOrderDetail(orderId, { canPaint = () => true, orderResult: sa
             ? `整单事件 · ${itemLabel} · 已合并旧重复记录`
             : `同一时间合并 ${entry.logs.length} 条记录${itemCount ? ` · ${itemLabel}` : ""}`
           : "";
-        const note = entry.note.startsWith("配送员整单确认本次送达")
-          ? entry.note.replace("配送员整单确认本次送达", "配送员整单确认送达")
-          : entry.note;
         return `<li>
           <div class="order-timeline-heading"><strong>${escapeHtml(entry.status)}</strong><time>${escapeHtml(entry.time)}</time></div>
           ${mergedLabel ? `<span class="order-timeline-merged">${escapeHtml(mergedLabel)}</span>` : ""}
-          ${note ? `<p>${escapeHtml(note)}</p>` : ""}
+          ${renderOrderTimelineNote(entry)}
           ${entry.barcodes.length ? `<small>水洗标：${escapeHtml(entry.barcodes.slice(0, 4).join("、"))}${entry.barcodes.length > 4 ? ` 等 ${entry.barcodes.length} 个` : ""}</small>` : ""}
         </li>`;
       }).join("") || '<li class="order-timeline-empty">暂无记录</li>'}</ul>
@@ -6717,6 +6714,38 @@ async function showOrderDetail(orderId, { canPaint = () => true, orderResult: sa
   if (!$("orderDialog").open) {
     $("orderDialog").showModal();
     $("orderDialog").scrollTop = 0;
+  }
+}
+
+function renderOrderTimelineNote({ status, note }) {
+  if (!note) return "";
+  const deliveryNote = note.startsWith("配送员整单确认本次送达");
+  const displayNote = deliveryNote ? note.replace("配送员整单确认本次送达", "配送员整单确认送达") : note;
+  if (status === "已送达" && deliveryNote) {
+    const proof = /[；;]\s*(送达凭证|送达照片)[：:]\s*(\S+)\s*$/.exec(displayNote);
+    if (proof) {
+      const [, label, value] = proof;
+      const href = /^[a-f0-9]{10}$/i.test(value)
+        ? returnDeliveryShortUrl(value.toLowerCase())
+        : label === "送达照片" ? legacyDeliveryPhotoUrl(value) : "";
+      if (href) {
+        return `<p>${escapeHtml(displayNote.slice(0, proof.index))} · <a class="inline-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">查看送达凭证</a></p>`;
+      }
+    }
+  }
+  return `<p>${escapeHtml(displayNote)}</p>`;
+}
+
+function legacyDeliveryPhotoUrl(value) {
+  try {
+    const url = new URL(value);
+    const bucketPath = `/storage/v1/object/public/${RETURN_DELIVERY_BUCKET}/`;
+    return url.protocol === "https:" && !url.username && !url.password &&
+      url.origin === new URL(loadConfig().url).origin &&
+      url.pathname.startsWith(bucketPath) && url.pathname.length > bucketPath.length
+      ? url.href : "";
+  } catch {
+    return "";
   }
 }
 
