@@ -1,4 +1,4 @@
-const BUILD = "131";
+const BUILD = "132";
 const CACHE_NAME = `shitong-cloud-v${BUILD}`;
 const scope = new URL(self.registration.scope);
 const pages = new Set(["", "index.html", "courier.html", "factory.html", "track.html", "p.html"]);
@@ -9,6 +9,8 @@ const assets = new Set([
   "local-ui.css",
   "mobile-ui.js",
   "mobile-ui.css",
+  "student-ui.css",
+  "assets/laundry-room.svg",
   "floating-search.css",
   "vendor/xlsx.full.min.js",
 ]);

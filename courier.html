@@ -3,17 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#f26a1b" />
+    <meta name="theme-color" content="#2563eb" />
     <title>配送员工作台 - 事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="./styles.css?v=131" />
-    <link rel="stylesheet" href="./local-ui.css?v=131" />
-    <link rel="stylesheet" href="./mobile-ui.css?v=131" />
+    <link rel="stylesheet" href="./styles.css?v=132" />
+    <link rel="stylesheet" href="./local-ui.css?v=132" />
+    <link rel="stylesheet" href="./mobile-ui.css?v=132" />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script defer src="./app.js?v=131"></script>
-    <script defer src="./local-ui.js?v=131"></script>
-    <script defer src="./mobile-ui.js?v=131"></script>
+    <script defer src="./app.js?v=132"></script>
+    <script defer src="./local-ui.js?v=132"></script>
+    <script defer src="./mobile-ui.js?v=132"></script>
   </head>
   <body data-app-mode="courier" class="role-page courier-page">
     <header class="topbar">
@@ -48,18 +48,22 @@
           </div>
           <p class="work-overdue-status" role="status"></p>
         </section>
-        <div class="panel hero-panel">
-          <h2>当前待办路线</h2>
-          <p>全部待取包含未来预约，待办路线只显示已到期的取件。到达楼栋后先送回、再取件。</p>
+        <div class="panel hero-panel" role="search" aria-label="查找配送任务">
           <div class="toolbar wrap courier-filterbar">
-            <input id="courierSearch" class="input" placeholder="搜索姓名、电话、学校、楼栋、水洗标、物品" />
-            <label class="date-filter">
-              <span>历史日期（可选）</span>
-              <input id="courierPickupDate" class="input compact-input" type="date" autocomplete="off" />
+            <label class="route-search">
+              <input id="courierSearch" class="input" type="search" enterkeyhint="search" placeholder="姓名、电话、楼栋、水洗标" aria-label="搜索配送任务" autocomplete="off" />
             </label>
-            <button id="courierTodayBtn" class="ghost" type="button">全部未完成</button>
-            <button id="refreshCourierBtn" type="button">刷新任务</button>
+            <button type="button" id="routeDateToggle" class="ghost" aria-expanded="false" aria-controls="routeDateFilter" aria-label="历史日期"><span>日期</span></button>
+            <button id="refreshCourierBtn" type="button" aria-label="刷新任务"><span>刷新</span></button>
+            <div id="routeDateFilter">
+              <label class="date-filter">
+                <span>历史日期</span>
+                <input id="courierPickupDate" class="input compact-input" type="date" autocomplete="off" />
+              </label>
+              <button id="courierTodayBtn" class="ghost" type="button">清除筛选</button>
+            </div>
           </div>
+          <p id="mobileCourierNotice" class="mobile-courier-notice" role="status"></p>
         </div>
 
         <section class="panel courier-route-panel">

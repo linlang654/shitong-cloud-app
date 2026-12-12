@@ -179,6 +179,7 @@ const orderStatusEditsBusy = new Set();
 let orderStatusStatsTimer;
 let orderDashboardFilter = "";
 let pendingDashboardOrderStatus = null;
+let pendingOrderKeyword = null;
 const DASHBOARD_ORDER_STATUSES = {
   "pickup-today": "未取件（含补取）",
   "pending-in": "待入库",
@@ -660,10 +661,10 @@ async function initSupabase() {
     settlementSchemaAvailable = washAdjustmentSchemaAvailable = exceptionTicketSchemaAvailable = retryPickupSchemaAvailable = null;
     settlementCatalogAvailable = factoryScanBatchSchemaAvailable = null;
     sb = window.supabase.createClient(config.url, config.anonKey);
-    setConnectionStatus("正在检查数据库连接…", "checking");
+    setConnectionStatus("连接中…", "checking");
     if (APP_MODE === "student") {
       if ($("sessionLabel")) $("sessionLabel").textContent = "公开查询";
-      setConnectionStatus("数据库连接正常", "connected");
+      setConnectionStatus("已连接", "connected");
       setAuthGate(false);
     } else {
       await refreshSession();
@@ -696,11 +697,11 @@ async function refreshSession(verifiedUser = null) {
     currentProfile = null;
     if ($("sessionLabel")) $("sessionLabel").textContent = "连接失败";
     setConnectionStatus("数据库连接失败，请联系管理员", "error");
-    setMessage("authMessage", "暂时无法连接数据库，请稍后重试或联系管理员。", "warn");
     setAuthGate(false);
+    setMessage("authMessage", "暂时无法连接，请稍后重试。", "warn");
     return;
   }
-  setConnectionStatus("数据库连接正常", "connected");
+  setConnectionStatus("已连接", "connected");
   currentUser = data?.user || null;
   currentProfile = null;
   if (!currentUser) {
@@ -714,7 +715,8 @@ async function refreshSession(verifiedUser = null) {
   const result = await client.from("profiles").select("id,name,role").eq("id", userId).maybeSingle();
   if (sb !== client || currentUser?.id !== userId) return;
   currentProfile = result.data || null;
-  if ($("sessionLabel")) $("sessionLabel").textContent = `${currentProfile?.name || currentUser.email} · ${currentProfile?.role || "未设置角色"}`;
+  const roleName = currentProfile?.role === "admin" ? "管理员" : ROLE_LABELS[currentProfile?.role] || "未设置角色";
+  if ($("sessionLabel")) $("sessionLabel").textContent = `${currentProfile?.name || currentUser.email} · ${roleName}`;
   $("signOutBtn")?.classList.remove("hidden");
   $("loginPanel")?.classList.add("hidden");
   const isAllowed = canUseCurrentPage();
@@ -812,8 +814,6 @@ function setAuthGate(isAllowed) {
   }
   if (requiresLogin && currentUser && !isAllowed) {
     setMessage("authMessage", `当前账号角色为“${currentProfile?.role || "未设置"}”，不能进入${ROLE_LABELS[APP_MODE] || "此"}页面。`, "warn");
-  } else if (requiresLogin && !currentUser) {
-    setMessage("authMessage", `请先登录${ROLE_LABELS[APP_MODE] || "员工"}账号。`);
   } else {
     setMessage("authMessage", "");
   }
@@ -868,17 +868,30 @@ function applyRouteFromUrl() {
   switchView(routeMap[page]);
 }
 
+function openOrderLookup(keyword) {
+  pendingOrderKeyword = keyword;
+  openDashboardTarget("all");
+}
+
 function switchAdminSection(sectionName) {
   document.querySelectorAll(".subtab").forEach((tab) => tab.classList.toggle("active", tab.dataset.adminSection === sectionName));
   document.querySelectorAll(".admin-section").forEach((section) => section.classList.add("hidden"));
   $(`admin${sectionName[0].toUpperCase()}${sectionName.slice(1)}`)?.classList.remove("hidden");
+  const active = document.querySelector(".subtab.active");
+  if ($("sectionTitle") && active) $("sectionTitle").textContent = active.title || active.textContent;
+  if (active) {
+    const nav = active.parentElement;
+    if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft = active.offsetLeft - nav.offsetLeft - 10;
+  }
+  window.scrollTo?.(0, 0);
   if (APP_MODE === "admin" && sb && currentUser) loadAdminSection(sectionName);
 }
 
 function openDashboardTarget(target) {
   const stage = Object.hasOwn(DASHBOARD_ORDER_STATUSES, target);
   const overdue = target === "overdue" || target.startsWith("overdue-");
-  if (!stage && !overdue) return;
+  if (!stage && !overdue && target !== "all") return;
+  if (target !== "all") pendingOrderKeyword = null;
   pendingDashboardOrderStatus = stage ? target : "";
   orderDashboardFilter = overdue ? target : "";
   for (const id of ["orderSearch", "orderStartDate", "orderEndDate"]) {
@@ -2327,8 +2340,13 @@ async function loadStats({ retryReady = detectRetryPickupSchemaAvailability(), e
   const overdue = loadOrderOverdueSnapshot({ refresh: true }).then((result) => {
     if (!isCurrent()) return;
     if ($("dashOverdue")) $("dashOverdue").textContent = result.error ? "—" : String(result.orders.size);
+    const peak = result.error ? 1 : Math.max(1, ...Object.values(result.counts));
     for (const [key, stage] of Object.entries(ORDER_OVERDUE_STAGES)) {
-      if ($(stage.countId)) $(stage.countId).textContent = result.error ? "—" : String(result.counts[key]);
+      const counter = $(stage.countId);
+      if (!counter) continue;
+      counter.textContent = result.error ? "—" : String(result.counts[key]);
+      const width = result.error ? 0 : 100 * result.counts[key] / peak;
+      counter.parentElement?.style.setProperty("--volume", width + "%");
     }
   });
   await Promise.all([...counts, overdue]);
@@ -2384,7 +2402,7 @@ async function loadAdminOverview() {
   if (error) return setMessage("adminRecentOrders", error.message, "warn");
   $("adminRecentOrders").innerHTML = `
     <section class="panel table-panel">
-      <h2>最近导入订单</h2>
+      <div class="recent-heading"><h2>最近导入订单</h2><button type="button" class="ghost" data-dashboard-target="all">查看全部订单</button></div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>订单号</th><th>姓名</th><th>电话</th><th>宿舍</th><th>状态</th><th>物品数</th><th>操作</th></tr></thead>
@@ -2394,7 +2412,7 @@ async function loadAdminOverview() {
               <td>${escapeHtml(order.customer_name)}</td>
               <td>${escapeHtml(order.phone)}</td>
               <td>${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</td>
-              <td>${escapeHtml(order.order_status)}</td>
+              <td><span class="order-pill" data-state="${escapeHtml(order.order_status)}">${escapeHtml(order.order_status)}</span></td>
               <td>${order.order_items?.[0]?.count || 0}</td>
               <td><button class="ghost small" type="button" data-detail="${order.id}">详情</button></td>
             </tr>
@@ -2625,8 +2643,7 @@ async function loadReconciliation(dateText = "") {
     <section class="panel reconciliation-panel">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">洗护店负责人每日核对</p>
-          <h2>每日对账</h2>
+          <h2>入库与代工费用</h2>
         </div>
         <div class="toolbar wrap reconciliation-toolbar">
           <input id="reconciliationDate" class="input compact-input" type="date" value="${escapeHtml(selectedDate)}" />
@@ -3003,7 +3020,8 @@ function isCurrentOrderManagementLoad(load) {
 }
 
 function renderOrderManagement() {
-  const keyword = text($("orderSearch")?.value).toLowerCase();
+  const keyword = text(pendingOrderKeyword ?? $("orderSearch")?.value).toLowerCase();
+  pendingOrderKeyword = null;
   const selectedStatus = pendingDashboardOrderStatus ?? text($("orderStatusFilter")?.value);
   pendingDashboardOrderStatus = null;
   const startDate = text($("orderStartDate")?.value);
@@ -3013,11 +3031,10 @@ function renderOrderManagement() {
   const customDays = !overdueOptions.includes(orderDashboardFilter) ? exactOverdueDays(orderDashboardFilter) : 0;
   $("adminOrders").innerHTML = `
     <section class="panel table-panel">
-      <div class="toolbar wrap"><h2>订单管理</h2>${canCreateDouyinOrder() ? '<button class="ghost small" type="button" data-new-manual-order>新增抖音团购订单</button>' : ""}</div>
       <div id="orderManualOrderStatus" aria-live="polite"></div>
       <div class="toolbar wrap filter-toolbar">
-        <input id="orderSearch" class="input" placeholder="搜索订单号、姓名、电话、学校、楼栋、水洗标" value="${escapeHtml(keyword)}" />
-        <select id="orderStatusFilter" class="input">
+        <input id="orderSearch" class="input" type="search" aria-label="搜索订单号、姓名、电话、学校、楼栋、水洗标" placeholder="订单号、姓名、电话、楼栋、水洗标" value="${escapeHtml(keyword)}" />
+        <select id="orderStatusFilter" class="input" aria-label="订单状态">
           <option value="">全部状态</option>
           ${Object.entries(DASHBOARD_ORDER_STATUSES).map(([status, label]) => `<option value="${status}" ${status === selectedStatus ? "selected" : ""}>${label}</option>`).join("")}
           <option value="return_wash" ${selectedStatus === "return_wash" ? "selected" : ""}>退洗（含部分退洗）</option>
@@ -3029,8 +3046,8 @@ function renderOrderManagement() {
         </select>
         <input id="orderCustomOverdueDays" class="input order-overdue-days ${customDays ? "" : "hidden"}" type="number"
           min="1" max="999999" step="1" value="${customDays || ""}" placeholder="输入天数" aria-label="指定超时天数（至少 1 天）" />
-        <input id="orderStartDate" class="input" type="date" value="${escapeHtml(startDate)}" />
-        <input id="orderEndDate" class="input" type="date" value="${escapeHtml(endDate)}" />
+        <input id="orderStartDate" aria-label="开始日期" class="input" type="date" value="${escapeHtml(startDate)}" />
+        <input id="orderEndDate" aria-label="结束日期" class="input" type="date" value="${escapeHtml(endDate)}" />
         <button id="clearOrderFiltersBtn" class="ghost" type="button">清空筛选</button>
       </div>
       <p id="orderFilterSummary" class="hint" aria-live="polite"></p>
@@ -3281,9 +3298,9 @@ function orderStatusIsLocked(status) {
 
 function renderOrderStatusOptions(status) {
   const currentOption = status === "待补取"
-    ? '<option value="待补取" selected disabled>待补取（按水洗标处理）</option>'
+    ? '<option value="待补取" selected disabled title="按水洗标处理">待补取</option>'
     : orderStatusIsLocked(status)
-      ? `<option value="${escapeHtml(status)}" selected disabled>${escapeHtml(status)}（自动完结）</option>`
+      ? `<option value="${escapeHtml(status)}" selected disabled title="自动完结">${escapeHtml(status)}</option>`
       : "";
   return currentOption + ORDER_EDITABLE_STATUSES.map((option) => `<option value="${escapeHtml(option)}" ${option === status ? "selected" : ""}>${escapeHtml(option)}</option>`).join("");
 }
@@ -3826,9 +3843,6 @@ async function loadExceptions() {
   $("adminExceptions").innerHTML = `
     <section class="panel exception-center">
       <div class="exception-heading">
-        <div>
-          <h2>异常工单中心</h2>
-        </div>
         <div class="toolbar wrap">
           <button type="button" data-new-exception-ticket ${exceptionTicketSchemaAvailable ? "" : "disabled"}>新建异常工单</button>
           <button type="button" data-new-factory-exception ${exceptionTicketSchemaAvailable ? "" : "disabled"}>发给工厂处理</button>
@@ -3840,12 +3854,13 @@ async function loadExceptions() {
         <button id="exceptionFactoryQueue" class="ghost" type="button" aria-pressed="${factoryQueue}">工厂需要处理 <span>${factoryTickets.length}</span></button>
       </div>
       <div id="exceptionCustomerStats" class="mini-stats exception-stats ${factoryQueue ? "hidden" : ""}">
-        <div class="danger-stat"><strong>${customerTickets.length + currentExceptionRows.length}</strong><span>全部待处理</span></div>
-        ${EXCEPTION_OPEN_STATUSES.map((status) => `<div><strong data-exception-status-count="${status}">${customerTickets.filter((ticket) => ticket.status === status).length}</strong><span>${status}</span></div>`).join("")}
-        <div><strong>${currentExceptionRows.length}</strong><span>地址/历史异常</span></div>
+        <button type="button" class="ghost local-stat" data-filter-tickets=""><strong>${customerTickets.length + currentExceptionRows.length}</strong><span>全部待处理</span></button>
+        ${EXCEPTION_OPEN_STATUSES.map((status) => `<button type="button" class="ghost local-stat" data-filter-tickets="${status}"><strong data-exception-status-count="${status}">${customerTickets.filter((ticket) => ticket.status === status).length}</strong><span>${status}</span></button>`).join("")}
+        <div><strong>${currentExceptionRows.length}</strong><span>地址异常</span></div>
       </div>
       ${exceptionTicketSchemaAvailable ? "" : `<p class="warn exception-migration-note">${escapeHtml(exceptionTicketMigrationMessage())}</p>`}
       <p id="exceptionActionNotice" class="success-note${exceptionActionMessage ? "" : " hidden"}" role="status">${escapeHtml(exceptionActionMessage)}</p>
+      <div class="local-filter-strip">
       <div class="exception-search-bar" role="search" aria-label="搜索异常工单">
         <label class="field-group"><span>搜索异常工单</span><input id="exceptionSearch" class="input" type="search" value="${escapeHtml(searchValue)}" placeholder="订单号、水洗标、姓名、手机号或异常类型" autocomplete="off" /></label>
         <p id="exceptionSearchResult" class="hint hidden" role="status"></p>
@@ -3862,14 +3877,18 @@ async function loadExceptions() {
         <label id="exceptionFactoryStageFilter" class="field-group ${factoryQueue ? "" : "hidden"}"><span>工厂进度</span><select id="exceptionTargetFilter" class="input">${[["", "全部进度"], ["factory_waiting", "等待工厂处理"], ["factory_replied", "工厂已回复，待确认"]].map(([key,label]) => `<option value="${key}" ${targetFilter === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>
         <button id="clearExceptionFilters" class="ghost" type="button">清空筛选</button>
       </div>
-      ${renderExceptionDateFilters("exception", dateFilter)}
-      <p class="hint">地址/历史异常按订单创建或更新时间筛选。</p>
+      </div>
+      <details class="local-more-filters" ${dateFilter.active ? "open" : ""}>
+        <summary>日期筛选</summary>
+        ${renderExceptionDateFilters("exception", dateFilter)}
+        <p class="hint">地址和历史异常按订单创建或更新时间筛选。</p>
+      </details>
       <section class="exception-worklist" aria-labelledby="openExceptionTicketsTitle" data-exception-search-group data-admin-exception-queue="customer_service">
         <div class="section-heading compact-heading"><h3 id="openExceptionTicketsTitle">客服待处理</h3><strong data-exception-match-count>${customerTickets.length} 单</strong></div>
         <div class="card-list">${renderExceptionTicketGroups(customerTickets, "暂无客服待处理工单")}</div>
       </section>
       <details class="exception-legacy-section" data-exception-search-group data-admin-exception-queue="customer_service" ${currentExceptionRows.length ? "open" : ""}>
-        <summary><span><strong>地址确认与历史异常</strong><small>保留原“异常修正”全部能力</small></span><b data-exception-match-count>${currentExceptionRows.length}</b></summary>
+        <summary><span><strong>地址确认与历史异常</strong></span><b data-exception-match-count>${currentExceptionRows.length}</b></summary>
         <div class="mini-stats exception-stats legacy-stats">
           <div><strong>${quickConfirmCount}</strong><span>快速确认</span></div>
           <div><strong>${incompleteCount}</strong><span>信息不完整</span></div>
@@ -3887,6 +3906,12 @@ async function loadExceptions() {
   updateExceptionSearchOffset();
   on("exceptionSearch", "input", applyExceptionSearch);
   on("exceptionStatusFilter", "change", applyExceptionSearch);
+  on("exceptionCustomerStats", "click", (event) => {
+    const filter = event.target.closest("[data-filter-tickets]");
+    if (!filter) return;
+    $("exceptionStatusFilter").value = filter.dataset.filterTickets;
+    applyExceptionSearch();
+  });
   on("exceptionOwnerFilter", "change", applyExceptionSearch);
   on("exceptionDecisionFilter", "change", applyExceptionSearch);
   bindExceptionDateFilters("exception", applyExceptionSearch);
@@ -4080,6 +4105,9 @@ function applyExceptionSearch() {
   const factoryQueue = $("exceptionFactoryQueue")?.getAttribute?.("aria-pressed") === "true";
   const queue = factoryQueue ? "factory" : "customer_service";
   $("exceptionCustomerStats")?.classList?.toggle("hidden", factoryQueue);
+  $("exceptionCustomerStats")?.querySelectorAll?.("[data-filter-tickets]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.filterTickets === statusFilter));
+  });
   $("exceptionFactoryStageFilter")?.classList?.toggle("hidden", !factoryQueue);
   const target = $("exceptionTargetFilter")?.value || "";
   const searching = terms.length > 0 || Boolean(statusFilter) || mine || Boolean(decision) || dateFilter.active || Boolean(target);
@@ -4213,7 +4241,7 @@ function renderExceptionTicketCard(ticket) {
         const singleImageKey = `${evidenceKey}-${index}`;
         imagePreviewMap.set(singleImageKey, [url]);
         return `<button type="button" data-exception-evidence-single="${escapeHtml(singleImageKey)}" data-exception-evidence-all="${escapeHtml(evidenceKey)}" aria-label="查看异常照片 ${index + 1}" title="单击查看此图，双击查看全部照片"><img src="${escapeHtml(url)}" alt="异常证据 ${index + 1}" loading="lazy" decoding="async" /></button>`;
-      }).join("")}</div>` : evidencePaths.length ? '<p class="hint">异常照片已保存，点击下方按钮后加载。</p>' : '<p class="hint">暂无异常照片</p>'}
+      }).join("")}</div>` : evidencePaths.length ? "" : '<p class="hint">暂无异常照片</p>'}
       ${evidencePaths.length && !evidenceUrls.length ? `<button type="button" class="ghost" data-load-exception-evidence="${escapeHtml(ticket.id)}" ${ticket.evidenceLoading ? "disabled" : ""}>${ticket.evidenceLoading ? "正在加载照片…" : `加载异常照片（${evidencePaths.length} 张）`}</button>${ticket.evidenceLoadError ? `<p class="warn">${escapeHtml(ticket.evidenceLoadError)}</p>` : ""}` : ""}
       ${ticket.proposed_solution ? `<p><strong>建议方案：</strong>${escapeHtml(ticket.proposed_solution)}</p>` : ""}
       ${ticket.customer_reply ? `<p><strong>客户回复：</strong>${escapeHtml(ticket.customer_reply)}</p>` : ""}
@@ -5247,7 +5275,7 @@ async function loadBatches() {
   if (error) return setMessage("adminBatches", `${error.message}。如果还没执行增量 SQL，请先运行 supabase-admin-upgrade.sql。`, "warn");
   $("adminBatches").innerHTML = `
     <section class="panel table-panel">
-      <h2>批次管理</h2>
+      <h2>导入记录</h2>
       <p class="hint">误导入时可以删除整个批次；删除会连同该批次订单、物品、任务一起删除。</p>
       <div class="table-wrap">
         <table>
@@ -5281,15 +5309,15 @@ async function loadRules() {
         </div>
         <button class="ghost" type="button" data-reprocess-orders>重新识别待确认订单</button>
       </div>
-      <div class="rule-explainer">
-        <strong>它的作用很简单：</strong>
+      <details class="rule-explainer">
+        <summary>查看匹配规则和示例</summary>
         <ol>
           <li>导入 Excel 时，系统在“表单信息 + 收货地址”里查找关键词。</li>
           <li>只要地址包含关键词，就自动填入这条规则对应的学校、校区和楼栋。</li>
           <li>人工确认时选择“确认、记住并处理同类”，会立即修正相同写法的历史订单。</li>
         </ol>
         <p><strong>例：</strong>关键词“花溪校区17栋” → 师大 / 东区 / 17栋。</p>
-      </div>
+      </details>
       <div class="rule-form">
         <label class="field-group">
           <span>地址关键词</span>
@@ -5699,16 +5727,20 @@ function renderLabels(rows, printResult, scope = null) {
   const pendingCount = filteredRows.length - confirmedCount;
   $("adminLabels").innerHTML = `
     <section class="panel table-panel">
-      <h2>水洗标管理</h2>
       <div class="toolbar wrap">
         <select id="washBatchSelect" class="input">
           ${batchDates.map((date) => `<option value="${escapeHtml(date)}" ${date === selectedBatch ? "selected" : ""}>${escapeHtml(date)} 批次（${escapeHtml(businessBatchLabel(date))}）</option>`).join("") || `<option value="${escapeHtml(selectedBatch)}">${escapeHtml(selectedBatch)} 批次</option>`}
         </select>
-        <input id="labelSearch" class="input" value="${escapeHtml(keyword)}" placeholder="搜索全部数据：水洗标、订单、姓名、电话、地址" />
+        <input id="labelSearch" aria-label="搜索全部水洗标" class="input" type="search" value="${escapeHtml(keyword)}" placeholder="水洗标、订单、姓名、电话、地址" />
         <button id="confirmSuggestedSettlementBtn" class="ghost" type="button" ${settlementSchemaAvailable && suggestedRows.length ? "" : "disabled"}>确认系统建议（${suggestedRows.length}）</button>
       </div>
-      <p class="hint">批次规则：昨天 18:00 之后到当天 18:00 之前付款/下单的订单，归为当天批次。<span id="labelSearchScope">未输入搜索词时仅显示当前批次；输入后搜索全部批次。</span></p>
-      <div class="settlement-summary"><strong>结算品类：</strong><span class="success">已确认 ${confirmedCount}</span><span class="warn">待确认 ${pendingCount}</span></div>
+      <p class="hint" id="labelSearchScope">输入关键词可查全部批次</p>
+      <div class="settlement-summary">
+        <strong>当前批次</strong><span class="success">已确认 ${confirmedCount}</span><span class="warn">待确认 ${pendingCount}</span>
+        <span id="labelSelectedCount">已选 0 个水洗标</span>
+      </div>
+      <details class="label-tools" id="labelPrintTools" ${$("labelPrintTools")?.open || printResult.error ? "open" : ""}>
+      <summary>打印与导出</summary>
       <div class="toolbar wrap" aria-label="水洗标补打导出">
         <button id="openMergeWashLabelsBtn" class="ghost" type="button" ${batchDates.length ? "" : "disabled"}>合并批次打印</button>
         <button class="ghost small" type="button" data-select-label-visible>全选当前批次</button>
@@ -5724,16 +5756,16 @@ function renderLabels(rows, printResult, scope = null) {
           </select>
           <button id="reprintWashBatchBtn" class="ghost" type="button" disabled>补打整批</button>
         </div>
+      ` : ""}
+      </details>
+      ${canUseWashPrintBatches() ? `
         <div id="washPrintBatchMessage" aria-live="polite">${printResult.error ? `<p class="warn">${escapeHtml(["42P01", "PGRST205"].includes(printResult.error.code)
           ? "请先在当前业务库启用水洗标打印批次。"
           : `读取打印批次失败：${printResult.error.message}`)}</p>` : ""}</div>
       ` : ""}
+      <details class="label-tools" id="labelCategoryTools" ${$("labelCategoryTools")?.open ? "open" : ""}>
+      <summary>批量确认品类</summary>
       <div class="settlement-bulk-bar">
-        <div class="settlement-bulk-copy">
-          <strong>批量确认品类</strong>
-          <span id="labelSelectedCount">已选 0 个水洗标</span>
-          <small>不同物品可以分别修改，最后一次保存。</small>
-        </div>
         <div class="settlement-bulk-actions">
           <button class="ghost small" type="button" data-select-label-pending ${pendingCount ? "" : "disabled"}>全选当前待确认</button>
           <button class="ghost small" type="button" data-clear-label-selection disabled>清空选择</button>
@@ -5742,6 +5774,7 @@ function renderLabels(rows, printResult, scope = null) {
           <button class="primary small" type="button" data-save-label-selection disabled>保存已选</button>
         </div>
       </div>
+      </details>
       ${settlementSchemaAvailable ? "" : `<p class="warn">${escapeHtml(settlementMigrationMessage())}</p>`}
       ${washAdjustmentSchemaAvailable ? "" : `<p class="warn">${escapeHtml(washAdjustmentMigrationMessage())}</p>`}
       <div id="labelReviewMessage" aria-live="polite"></div>
@@ -5853,8 +5886,8 @@ function applyLabelFilters(capture = true) {
   renderLabelPage(false);
   const scope = $("labelSearchScope");
   if (scope) scope.textContent = keyword
-    ? `正在搜索全部批次，找到 ${labelVisibleRows.length} 个水洗标。`
-    : "未输入搜索词时仅显示当前批次；输入后搜索全部批次。";
+    ? `全部批次共找到 ${labelVisibleRows.length} 个水洗标。`
+    : "输入关键词可查全部批次";
 }
 
 function changeLabelPage(delta) {
@@ -6636,10 +6669,12 @@ async function showOrderDetail(orderId, { canPaint = () => true, orderResult: sa
           <tbody>${(itemResult.data || []).map((item) => {
             const barcode = displayWashLabelBarcode(item.barcode);
             const awaitingRetry = item.item_status === "待补取";
+            const settlement = resolvedSettlementCategory(item);
+            const settlementLabel = settlementDisplayLabel(item, false, settlement);
             return `<tr>
               <td class="order-item-nowrap">${escapeHtml(barcode)}</td>
               <td>${escapeHtml(item.product_name)}</td><td>${escapeHtml(item.spec)}</td>
-              <td>${escapeHtml(settlementDisplayLabel(item))}${resolvedSettlementCategory(item).confirmed ? "" : "（待确认）"}</td>
+              <td>${escapeHtml(settlementLabel)}${settlement.confirmed || settlementLabel === "待确认" ? "" : "（待确认）"}</td>
               <td class="order-item-nowrap">${canEditItemStatus ? `
                 <select class="input compact-input order-item-status-select" aria-label="水洗标 ${escapeHtml(barcode)} 状态"
                   data-order-item-status="${escapeHtml(item.id)}" data-order-id="${escapeHtml(order.id)}"
@@ -9299,9 +9334,8 @@ function updateFactoryScanModeUi() {
   $("factoryCameraPanel")?.classList.toggle("hidden", !factoryScanMode || !factoryCameraExpanded);
   if ($("factoryCameraToggleBtn")) {
     $("factoryCameraToggleBtn").classList.toggle("hidden", !factoryScanMode);
-    $("factoryCameraToggleBtn").innerHTML = factoryCameraExpanded
-      ? '<i class="ri-camera-off-line" aria-hidden="true"></i><span>收起手机摄像头</span>'
-      : '<i class="ri-camera-line" aria-hidden="true"></i><span>打开手机摄像头扫码</span>';
+    const cameraLabel = factoryCameraExpanded ? "收起手机摄像头" : "打开手机摄像头扫码";
+    $("factoryCameraToggleBtn").innerHTML = `${window.laundryIcon?.("camera") || ""}<span>${cameraLabel}</span>`;
   }
   if ($("submitFactoryScanBatchBtn")) {
     const loadingCount = factoryScanQueue.filter((entry) => entry.loading).length;
@@ -10587,7 +10621,7 @@ function renderStudentOrder(order) {
   const proofInNote = deliveryProofFromNote(order.latest_note);
   const proof = proofInNote || (order.logs || []).reduce((latest, log) =>
     (log.status === "已送达" && deliveryProofFromNote(log.note)) || latest, null);
-  return `<article class="task-card student-order-card">
+  return `<article class="task-card student-order-card" data-order-status="${escapeHtml(order.order_status || "")}">
     <div class="card-head">
       <h3>${escapeHtml(order.customer_name)} · ${escapeHtml(order.order_no)}</h3>
       <span>${escapeHtml(order.order_status || "状态更新中")}</span>
@@ -10755,7 +10789,16 @@ function bindEvents() {
   on("mergeWashLabelSelectAllBtn", "click", () => setMergeWashLabelSelection(true));
   on("mergeWashLabelClearBtn", "click", () => setMergeWashLabelSelection(false));
   on("mergeWashLabelExportBtn", "click", exportMergedWashLabels);
-  on("refreshAdminBtn", "click", () => refreshAll({ reusePending: true }));
+  on("refreshAdminBtn", "click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    try { await refreshAll({ reusePending: true }); }
+    finally {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
+  });
   on("exceptionHandlingDecision", "change", updateExceptionHandlingDialog);
   on("saveExceptionHandlingBtn", "click", saveExceptionHandling);
   on("closeExceptionHandlingBtn", "click", () => { if (!exceptionTicketBusy) $("exceptionHandlingDialog")?.close(); });

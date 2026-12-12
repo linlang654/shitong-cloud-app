@@ -1,9 +1,605 @@
+/* Shared laundry workspace */
+:root {
+  --bg: #f4f7fb;
+  --ink: #182740;
+  --muted: #61738d;
+  --line: #dfe6ef;
+  --brand: #2563eb;
+  --brand-deep: #1d50c5;
+  --tint: #edf4ff;
+  --orange: var(--brand);
+  --orange-deep: var(--brand-deep);
+  --green: #08815e;
+  --red: #c83832;
+  --shadow: 0 3px 12px #163a7b08;
+  --topbar-height: 64px;
+}
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+body[data-app-mode=admin] { font-size: 14px; --gutter: clamp(16px, 1.65vw, 32px); --gap: 16px; }
+button, .file-button {
+  background: var(--brand);
+  border-color: var(--brand);
+  font-weight: 600;
+  box-shadow: none;
+  touch-action: manipulation;
+  transition: background-color .14s, color .14s, border-color .14s, box-shadow .14s;
+}
+button.ghost { color: #374961; background: #fff; border-color: var(--line); font-weight: 500; }
+button.ghost:enabled:hover { color: var(--brand-deep); border-color: #a6c3fb; background-color: #f6f9ff; }
+button:disabled { cursor: default; }
+:where(button,summary,a,input,select):focus-visible { outline: 3px solid #7faafa; outline-offset: 2px; }
+.input:focus { border-color: #78a4ff; box-shadow: 0 0 0 3px #2563eb18; }
+.input::placeholder, .quick-order input::placeholder { color: #7b8ba3; }
+.ui-icon { flex: none; display: inline-block; vertical-align: middle; pointer-events: none; }
+[data-icon] { display: inline-flex; justify-content: center; align-items: center; flex: none; }
+.topbar {
+  height: var(--topbar-height); padding: 0 24px; gap: 18px; z-index: 20;
+  background: #fff; backdrop-filter: none; position: sticky; top: 0;
+}
+.brand { gap: 10px; margin-right: auto; }
+.brand-mark {
+  flex: none; width: 38px; height: 38px; border-radius: 12px; color: #fff;
+  background: linear-gradient(140deg,#518aff 0%,#1d60ed 68%,#2152d4);
+  box-shadow: 0 3px 6px #205add21, inset 0 1px 2px #ffffff44;
+}
+.brand h1 { font-size: 18px; font-weight: 700; white-space: nowrap; }
+.brand p, body:not(.has-access) .topbar #sessionLabel, body:not(.has-access) #factoryOrderSearchBtn { display: none; }
+.session-actions { font-size: 13px; gap: 12px; }
+.session-actions:has(> :only-child), .session-actions:not(:has(button:not(.hidden))) { display: none; }
+#sessionLabel { color: #49607e; max-width: 24vw; overflow: hidden; text-overflow: ellipsis; }
+#signOutBtn, .portal summary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 34px; padding: 6px 10px; font-size: 13px; border-radius: 8px; cursor: pointer;
+}
+.portal { position: relative; }
+.portal summary { color: #445574; white-space: nowrap; }
+.portal summary::-webkit-details-marker { display: none; }
+.portal summary:hover, .portal[open] summary { color: var(--brand-deep); background: var(--tint); }
+.portal[open] [data-icon=chevronDown] { transform: rotate(180deg); }
+.portal .tabs {
+  position: absolute; right: 0; top: calc(100% + 8px); display: grid;
+  min-width: 146px; padding: 6px; gap: 2px; border: 1px solid var(--line);
+  border-radius: 12px; background: #fff; box-shadow: 0 12px 28px #1425421f;
+}
+.portal .tab { min-height: 38px; border: none; text-align: left; font-weight: 500; font-size: 14px; }
+.portal .tab:is(.active,:hover) { color: var(--brand-deep); background: var(--tint); }
+.quick-order {
+  display: flex; align-items: center; background: #f5f7fb; color: var(--muted); gap: 6px;
+  padding-right: 10px; width: clamp(254px, 24vw, 400px); border-radius: 9px; border: 1px solid #e6ecf5;
+}
+.quick-order:focus-within { border-color: #8eb2ff; background: #fff; box-shadow: 0 0 0 3px #2563eb13; }
+.quick-order input { min-width: 0; flex: 1; background: transparent; height: 36px; border: 0; padding: 0; font-size: 13px; outline: none; }
+.quick-order button { background: none; border: none; padding: 0 2px 0 11px; color: var(--muted); min-height: 34px; }
+.quick-order kbd { border: 1px solid var(--line); background: white; padding: 1px 6px; border-radius: 5px; }
+body:has(#adminOrders:not(.hidden)) .quick-order { display: none; }
 
-body[data-app-mode=admin]{--bg:#f3f5f8;--ink:#253044;--muted:#667085;--line:#e0e5eb;--orange:#d96925;--orange-deep:#a94a12;--shadow:none;font-size:14px}
-body[data-app-mode=admin] .topbar{padding:10px 24px;min-height:60px;position:sticky}.brand h1{font-size:20px}body[data-app-mode=admin] button:not(.ghost):not(.tab):not(.subtab):not(.dashboard-card):not(.overdue-breakdown-card),body[data-app-mode=admin] .file-button{background:#d96925;border-color:#d96925;box-shadow:none;font-weight:600}body[data-app-mode=admin] button.ghost{background:white;color:#354153;border:1px solid #dce2e9;box-shadow:none;font-weight:600}body[data-app-mode=admin] button:focus-visible,body[data-app-mode=admin] summary:focus-visible{outline:2px solid #a94a12;outline-offset:2px}body[data-app-mode=admin] .input{border-color:#dce2e9;border-radius:6px;min-height:36px}body[data-app-mode=admin] .panel{border-radius:8px;box-shadow:none;border:1px solid #e0e5eb}body[data-app-mode=admin] .layout{max-width:none;width:100%;padding:16px 24px}body[data-app-mode=admin] .tabs{margin:0 0 10px;padding:0}.tab{min-height:32px;font-size:13px;padding:5px 12px}body[data-app-mode=admin] .tab.active{background:#263449;color:white;border-color:#263449}
-#adminView:not(.hidden){display:grid;grid-template-columns:208px minmax(0,1fr);grid-template-rows:auto 1fr;gap:14px;align-items:start}#adminView>.hero-panel{grid-column:2;grid-row:1;display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:white;padding:12px 16px}#adminView>.hero-panel>h2{font-size:18px;margin:0 auto 0 0}#adminView>.hero-panel>p{display:none}#adminView>.hero-panel>.toolbar{margin-left:auto}#adminView>.hero-panel button,#adminView>.hero-panel .file-button{min-height:34px;padding:6px 12px;font-size:13px}#adminView>.hero-panel>div[aria-live]:empty{display:none}#adminView>.subtabs{grid-column:1;grid-row:1 / span 2;position:sticky;top:74px;display:flex;flex-direction:column;align-items:stretch;gap:4px;background:white;border:1px solid #e0e5eb;border-radius:8px;padding:12px 8px;overflow:visible}#adminView>.admin-section{grid-column:2;min-width:0;grid-row:2}#adminView .subtab{text-align:left;display:flex;align-items:center;gap:10px;padding:10px 12px;min-height:40px;border:0;background:white;color:#344054;font-weight:600}#adminView .subtab.active{background:#fff0e5;color:#a94a12}#adminView .subtab:hover{background:#f3f5f8}.local-nav-label{font-size:11px;letter-spacing:.5px;color:#778194;padding:13px 12px 4px}.local-nav-icon{width:18px;text-align:center;font-size:17px;color:inherit;flex:none}.local-nav-collapsed #adminView{grid-template-columns:72px minmax(0,1fr)}.local-nav-collapsed #adminView .subtab{font-size:0;justify-content:center;padding:8px;gap:0}.local-nav-collapsed .local-nav-label{font-size:0;padding:4px}.local-nav-collapsed #adminView .nav-alert-badge{font-size:10px;position:absolute;top:0;right:0}.local-collapse{flex:none}
-#adminView h2{font-size:20px}#adminView h3{font-size:15px}#adminView .dashboard-card,#adminView .overdue-breakdown-card{box-shadow:none;border:1px solid #e0e5eb;background:#fff;text-align:left;border-radius:8px;color:#253044}#adminView .dashboard-card:hover,#adminView .overdue-breakdown-card:hover{border-color:#d96925}#adminView .dashboard-card strong{font-size:32px}#adminView .alert-card strong{color:#b74432}#adminView .table-wrap{border:1px solid #e0e5eb;border-radius:6px}#adminView th{background:#f2f5f8;color:#536173;font-size:13px;font-weight:600;white-space:nowrap}#adminView td{font-size:13px}#adminView tbody tr:nth-child(even){background:#fafbfc}#adminView tbody tr:hover{background:#fff8f2}#adminView .filter-toolbar .input{min-width:120px}#adminView #orderSearch{min-width:240px;flex:3}
-#adminExceptions .exception-heading{align-items:center}#adminExceptions .exception-stats{gap:10px}#adminExceptions .local-stat,#adminExceptions .exception-stats>div{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:12px 16px;min-height:82px;border:1px solid #e0e5eb;border-radius:7px;background:#fff;color:#354153}#adminExceptions .local-stat strong{font-size:26px;line-height:1.1}#adminExceptions .local-stat span{font-size:12px;color:#667085}#adminExceptions .local-stat.danger-stat strong{color:#b74432}#adminExceptions .local-stat:hover{border-color:#d96925}#adminExceptions .exception-search-bar{box-shadow:none;padding:8px 0;border:0}#adminExceptions .exception-search-bar .input{min-height:38px;font-size:14px}#adminExceptions .exception-filter-toolbar{margin-top:4px;gap:10px}#adminExceptions .exception-filter-toolbar .field-group{flex:1 1 140px}#adminExceptions .local-more-filters{margin:10px 0;color:#536173}#adminExceptions .local-more-filters summary,#adminExceptions .local-ticket-more summary{cursor:pointer;font-size:13px;font-weight:600}#adminExceptions .exception-customer-group{padding:0;background:white;border-color:#e0e5eb;border-radius:7px;overflow:hidden}#adminExceptions .exception-customer-heading{background:#f5f7fa;padding:9px 12px;margin:0;border-bottom:1px solid #e0e5eb}#adminExceptions .exception-customer-group>.card-list{gap:0}#adminExceptions .exception-ticket-card{position:relative;border:0;border-radius:0;border-left:3px solid #d96925;padding:12px 16px;display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,250px);column-gap:20px;align-items:start}#adminExceptions .exception-ticket-card.urgent{border-left-color:#c33e32;background:#fffafa}#adminExceptions .exception-ticket-card+.exception-ticket-card{border-top:1px solid #e0e5eb}#adminExceptions .exception-ticket-card>*{grid-column:1}#adminExceptions .exception-ticket-card .exception-ticket-actions{grid-column:2;grid-row:1/span 10;display:flex;flex-direction:column;align-items:stretch;border-left:1px solid #e0e5eb;padding-left:16px;gap:7px;margin:0}#adminExceptions .exception-ticket-actions button{min-height:34px;padding:5px 9px;font-size:13px}#adminExceptions .exception-ticket-card .card-head{margin:0}#adminExceptions .exception-ticket-description{font-size:14px;font-weight:600;margin:5px 0}#adminExceptions .exception-ticket-meta{margin:5px 0;gap:5px;align-items:center}#adminExceptions .exception-ticket-meta span{background:#f1f4f8;color:#536173;font-size:12px}#adminExceptions .exception-handling-line{margin:5px 0;font-size:13px}#adminExceptions .local-order-link{min-height:24px;padding:2px 6px;font-size:12px}#adminExceptions .local-ticket-more{font-size:13px;padding:5px 0}#adminExceptions .local-ticket-more[open] button{display:block;width:100%;margin:6px 0 0}#adminExceptions .exception-ticket-card>.hint{font-size:12px;margin:3px 0}#adminExceptions .exception-ticket-card>button{justify-self:start;min-height:30px}#adminExceptions .exception-worklist{margin-top:8px;padding-top:12px}#adminExceptions .exception-worklist .section-heading p{font-size:12px}
-body[data-app-mode=admin] #orderDialog{position:fixed;margin:0 0 0 auto;inset:0 0 0 auto;max-height:none;height:100dvh;width:min(1050px,95vw);max-width:none;border-radius:12px 0 0 12px;border:0;border-left:1px solid #e0e5eb;box-shadow:-8px 0 24px #1b26332a}body[data-app-mode=admin] #orderDialog .modal-head{z-index:2}
-@media(max-width:850px){body[data-app-mode=admin] .layout{padding:10px}#adminView:not(.hidden){grid-template-columns:1fr}#adminView>.subtabs{grid-column:1;grid-row:1;position:static;flex-direction:row;overflow:auto}#adminView>.hero-panel{grid-column:1;grid-row:2}#adminView>.admin-section{grid-column:1;grid-row:3}.local-nav-label,.local-collapse{display:none}#adminExceptions .exception-ticket-card{grid-template-columns:1fr}#adminExceptions .exception-ticket-card .exception-ticket-actions{grid-column:1;grid-row:auto;flex-direction:row;flex-wrap:wrap;border-left:0;padding:8px 0 0}#adminExceptions .exception-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
-#adminExceptions .local-primary{color:white!important}#adminView .subtab.active{background:#fff0e5!important;color:#a94a12!important}.local-filter-strip{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2.2fr);align-items:end;gap:12px}.local-filter-strip .exception-search-bar{position:static!important;padding:0!important}.local-filter-strip .exception-filter-toolbar{margin:0!important;flex-wrap:nowrap;gap:6px!important}.local-filter-strip .exception-filter-toolbar .field-group{min-width:0;flex:1 1 0!important}.local-filter-strip .exception-filter-toolbar .input{min-width:0;width:100%;font-size:12px;padding-left:6px;padding-right:4px}.local-filter-strip .exception-filter-toolbar>button{min-height:38px;padding:5px 9px;font-size:12px;white-space:nowrap}#adminExceptions .local-stat,#adminExceptions .exception-stats>div{min-height:66px;padding:9px 12px;gap:4px}#adminExceptions .exception-stats{margin:10px 0 12px}#adminExceptions .local-more-filters{margin:8px 0}#adminExceptions .exception-worklist .section-heading{margin-bottom:8px}#adminExceptions .exception-customer-heading{padding:7px 12px}#adminExceptions .exception-ticket-actions .local-primary{background:#d96925!important;border-color:#d96925!important;color:white!important}#adminExceptions .exception-ticket-card .exception-ticket-actions{grid-row:1/span 8}#adminExceptions .exception-ticket-card>.hint:last-of-type{margin-bottom:0}@media(max-width:1150px){.local-filter-strip{grid-template-columns:1fr}.local-filter-strip .exception-filter-toolbar{flex-wrap:wrap}.local-filter-strip .exception-filter-toolbar .field-group{flex:1 1 120px!important}}
+/* Sign in */
+body:not(.has-access):has(#loginPanel) {
+  background: radial-gradient(ellipse at 19% 75%,#e4f4ff 0%,transparent 56%),
+              radial-gradient(ellipse at 82% 19%,#e4ebff 0%,transparent 52%), #f4f8ff;
+}
+body:not(.has-access):has(#loginPanel) .topbar { background: transparent; border: none; position: static; }
+body:not(.has-access):has(#loginPanel) main {
+  display: grid; grid-template-columns: minmax(0,1fr); justify-items: center; align-items: center;
+  padding: 24px 24px max(24px,8vh); min-height: calc(100svh - var(--topbar-height));
+}
+body:not(.has-access) .layout .side { position: static; width: min(100%, 900px); align-self: center; display: block; }
+#loginPanel {
+  width: 100%; position: relative; margin: 0; padding: 48px 6% 44px 56%; gap: 10px;
+  border: 1px solid #dee6f6; border-radius: 24px; overflow: hidden;
+  background: white; box-shadow: 0 24px 78px -22px #2e55952b;
+}
+#loginPanel::before {
+  content: ""; position: absolute; inset: 0 50% 0 0;
+  background: url("./assets/laundry-room.svg?v=132") center center / 95% auto no-repeat,
+              linear-gradient(165deg,#eef6ff,#dbeaff 80%,#e4f1ff);
+}
+#loginPanel h2 { font-weight: 700; font-size: 25px; margin: 0 0 16px; }
+#loginPanel .form-label { margin-top: 4px; font-size: 14px; font-weight: 500; }
+#loginPanel .connection-status {
+  position: absolute; top: 56px; right: 6%; padding: 0; background: transparent;
+  font-size: 12px; font-weight: 500; max-width: 46%; gap: 6px;
+}
+#loginPanel .connection-status[data-state=error] { position: static; }
+.login-field { position: relative; display: flex; align-items: center; min-width: 0; color: #7385a3; }
+.login-field > svg { position: absolute; left: 14px; }
+.login-field .input { height: 46px; padding: 0 42px; font-size: 15px; border-radius: 10px; }
+.login-field .reveal-password { position: absolute; right: 4px; width: 38px; min-height: 36px; border: none; padding: 0; color: inherit; }
+#loginBtn { margin-top: 14px; min-height: 46px; font-size: 16px; border-radius: 10px; box-shadow: 0 5px 12px #2563eb22; }
+#loginBtn:hover, #adminView .file-button:hover { background-color: var(--brand-deep); }
+#authMessage:empty, #authMessage:has(> p:only-child:empty) { display: none; }
+#authMessage p { margin: 0; }
+.role-page #loginPanel { max-width: 900px; min-height: 380px; align-content: center; gap: 16px; padding-left: calc(50% + 4px); }
+.role-page #loginPanel h2 { margin-bottom: 6px; }
+.role-page #loginPanel #authMessage { order: 3; }
+.role-page #loginPanel::before { right: 52%; }
+
+/* Navigation and section actions */
+body.has-access .layout { padding: 0; max-width: none; }
+#adminView {
+  display: grid; grid-template-columns: clamp(184px,14vw,240px) minmax(0,1fr);
+  grid-template-rows: auto 1fr; column-gap: var(--gutter); row-gap: var(--gap);
+  padding-right: var(--gutter); align-items: start;
+}
+#adminView > .subtabs {
+  grid-area: 1/1/3/2; display: flex; flex-direction: column; position: sticky; top: var(--topbar-height);
+  padding: 18px 12px 24px; height: calc(100dvh - var(--topbar-height)); overflow: auto; scrollbar-width: thin;
+  background: #fff; border-right: 1px solid var(--line); gap: 4px;
+}
+#adminView > .admin-section { grid-area: 2/2; grid-template-columns: minmax(0,1fr); min-width: 0; gap: var(--gap); padding-bottom: 28px; }
+#adminView .subtab, .nav-header {
+  display: flex; align-items: center; padding: 10px 13px; gap: 12px; border: 0; border-radius: 9px;
+  min-height: 44px; color: #42546d; font-size: 14px; font-weight: 500;
+}
+#adminView .subtab:hover { color: var(--brand-deep); background: #f4f7fb; }
+#adminView .subtab.active { background: #eaf2ff; color: #1f5bda; font-weight: 650; }
+#adminView .nav-alert-badge { border: none; min-width: 18px; height: 18px; margin-left: auto; font-weight: 600; box-shadow: none; }
+.nav-header, .local-nav-label { font-size: 12px; padding: 18px 13px 6px; color: #7989a0; font-weight: 500; }
+.nav-header { justify-content: space-between; padding: 0 7px 0 13px; min-height: 34px; }
+.nav-header .local-collapse { color: #7687a0; height: 32px; min-height: 32px; width: 32px; padding: 0; border-color: transparent; }
+@media (min-width: 901px) {
+  .local-nav-collapsed #adminView { grid-template-columns: 74px minmax(0,1fr); }
+  .local-nav-collapsed #adminView .subtab, .local-nav-collapsed .nav-header { justify-content: center; padding-inline: 0; font-size: 0; gap: 0; }
+  .local-nav-collapsed .local-collapse { transform: rotate(180deg); }
+  .local-nav-collapsed .local-nav-label { font-size: 0; padding: 6px; }
+  .local-nav-collapsed #adminView .nav-alert-badge { position: absolute; top: -2px; right: -2px; }
+}
+#adminView > .hero-panel {
+  display: flex; grid-area: 1/2; align-items: center; flex-wrap: wrap; gap: 12px;
+  border: 0; background: none; box-shadow: none; padding: 0; margin-top: 20px;
+}
+#sectionTitle { font-size: 23px; margin: 0; }
+#overviewDate { font-size: 13px; padding-top: 4px; color: var(--muted); }
+#adminView:has(.subtab:not([data-admin-section=overview]).active) #overviewDate { display: none; }
+#adminView > .hero-panel > .toolbar { margin-left: auto; gap: 10px; }
+#adminView > .hero-panel :is(button,.file-button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 7px 13px;
+  font-size: 14px; min-height: 38px;
+}
+.format-label { margin-left: -3px; }
+#adminView > .hero-panel > div[aria-live] { flex-basis: 100%; }
+#adminView > .hero-panel > div[aria-live]:empty, #adminImportStatus:empty, #adminImportStatus:has(> p:only-child:empty) { display: none; }
+#adminView > .hero-panel p { margin: 0; }
+#refreshAdminBtn[aria-busy=true] svg { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+#schemaView { padding: var(--gutter); }
+
+/* Dashboard: separate tasks, items and distinct orders. */
+.dashboard-grid { grid-template-columns: repeat(4,minmax(0,1fr)); gap: var(--gap); }
+#adminView :is(.dashboard-card, .alert-card, .overdue-breakdown-panel),
+body[data-app-mode=admin] .panel:not(.hero-panel) {
+  background: #fff; border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--shadow); min-width: 0;
+}
+#adminView :is(.dashboard-card,.alert-card) {
+  --accent: #2064e4; --wash: #eaf2ff;
+  display: grid; align-items: center; text-align: left; padding: 19px 21px; color: var(--ink);
+  grid-template-columns: 1fr auto;
+}
+#adminView [data-dashboard-target=pending-in] { --accent: #7757df; --wash: #f1edff; }
+#adminView [data-dashboard-target=pending-out] { --accent: #03897e; --wash: #e2f8f4; }
+#adminView [data-dashboard-target=pending-return] { --accent: #097db9; --wash: #e4f5ff; }
+#adminView [data-dashboard-target=exceptions] { --accent: #c66b0b; --wash: #fff4df; }
+#adminView [data-dashboard-target=overdue] { --accent: #df4848; --wash: #ffeded; }
+#adminView :is(.dashboard-card,.alert-card):hover { border-color: var(--accent); box-shadow: 0 4px 14px #2038660c; transform: none; }
+#adminView :is(.dashboard-card,.alert-card) i:first-of-type {
+  width: 46px; height: 46px; background: var(--wash); color: var(--accent); border-radius: 14px;
+}
+#adminView .dashboard-card { gap: 7px; grid-template-rows: auto auto auto; min-height: 0; }
+.dashboard-card i { grid-area: 1/2/3; }
+#adminView .dashboard-card span { font-size: 15px; font-weight: 600; color: #3b4d68; }
+#adminView .dashboard-card strong { font: 700 35px/1.14 "Segoe UI",sans-serif; color: var(--ink); letter-spacing: -.7px; }
+#adminView .dashboard-card strong::after { margin-left: 6px; font: 500 13px "Microsoft YaHei",sans-serif; color: var(--muted); letter-spacing: 0; }
+:is([data-dashboard-target=pickup-today],[data-dashboard-target=pending-return]) strong::after { content: "个任务"; }
+:is([data-dashboard-target=pending-in],[data-dashboard-target=pending-out]) strong::after { content: "件"; }
+#adminView .dashboard-card small { grid-column: 1/-1; }
+#adminView :is(.dashboard-card,.alert-card) small { font-size: 12px; color: var(--muted); font-weight: 400; }
+.overview-attention { display: grid; grid-template-columns: minmax(285px, .9fr) 2fr; gap: var(--gap); }
+.overview-alerts { display: grid; gap: 12px; }
+#adminView .alert-card { grid-template-columns: auto 1fr auto auto; gap: 6px 14px; padding-block: 15px; }
+.alert-card i:first-child { grid-area: 1/1/3; }
+.alert-card span { font-size: 15px; align-self: end; }
+.alert-card small { grid-area: 2/2; align-self: start; }
+.alert-card strong { grid-area: 1/3/3; font: 700 28px/1.2 "Segoe UI",sans-serif; color: var(--accent); }
+.alert-card i:last-child { grid-area: 1/4/3; color: #8999b2; }
+.alert-card i:last-child svg { width: 17px; }
+.overdue-breakdown-panel { gap: 10px; padding: 17px 21px; align-content: center; }
+#adminView .overdue-breakdown-panel .section-heading { align-items: center; flex-direction: row; }
+#adminView .overdue-breakdown-panel h3 { font-size: 16px; margin: 0; }
+.overdue-breakdown-grid { grid-template-columns: minmax(0,1fr); gap: 2px; }
+.overdue-breakdown-card {
+  grid-template-columns: 52px 105px minmax(16px,1fr) 3em 125px; align-items: center;
+  gap: 12px; padding: 4px 0; background: none; color: #344863; font-size: 13px;
+  min-height: 32px; border: none; margin-inline: -6px; padding-inline: 6px;
+}
+.overdue-breakdown-card:hover { background: #f5f8ff; color: var(--brand-deep); }
+.overdue-breakdown-card time, .overdue-breakdown-card small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.overdue-breakdown-card strong { color: var(--ink); text-align: right; font: 650 16px "Segoe UI",sans-serif; }
+.overdue-breakdown-card small { text-align: right; }
+.overdue-breakdown-card i { height: 8px; border-radius: 9px; background: #eef2f8; }
+.overdue-breakdown-card i::before { content: ""; display: block; height: 100%; border-radius: inherit; width: var(--volume,0); background: #5a8af3; }
+.overdue-breakdown-card:nth-child(2) i::before { background: #9476ef; }
+.overdue-breakdown-card:nth-child(3) i::before { background: #36b5a5; }
+.overdue-breakdown-card:nth-child(4) i::before { background: #37a4d9; }
+
+/* Tables and filters */
+#adminView :is(.input,.toolbar button:not(.small)) { min-height: 36px; }
+#adminView :is(.input, :where(button).ghost) { min-width: 0; padding: 7px 10px; }
+#adminView :is(.table-panel,.exception-center) { padding: 18px; }
+#adminView :is(.table-panel, .exception-center) > h2 { font-size: 17px; }
+#adminView .table-wrap, #orderDialog .table-wrap { border-color: var(--line); border-radius: 9px; }
+body[data-app-mode=admin] :is(th, td) { font-size: 13px; vertical-align: middle; font-variant-numeric: tabular-nums; padding: 10px; line-height: 1.5; }
+body[data-app-mode=admin] th { white-space: nowrap; background: #f4f7fc; color: #51647f; font-weight: 550; }
+body[data-app-mode=admin] tbody tr:last-child td { border-bottom: 0; }
+#adminView tbody tr:nth-child(even) { background: #fafbfd; }
+#adminView tbody tr:not(.selected):hover { background: #f0f6ff; }
+#adminView .recent-heading { display: flex; justify-content: space-between; align-items: center; margin: -4px 0 10px; }
+#adminView .recent-heading h2 { margin: 0; font-size: 16px; }
+#adminView [data-detail].ghost, #adminView .recent-heading button.ghost {
+  min-height: 30px; font-size: 13px; padding: 4px 8px; font-weight: 550;
+  color: var(--brand-deep); background: transparent; border: 0; white-space: nowrap;
+}
+#adminView .recent-heading button::after { content: " ›"; font: 18px/1 sans-serif; }
+#adminView [data-detail].ghost:hover, #adminView .recent-heading button:hover { background: #e2edff; }
+#adminRecentOrders table { min-width: 710px; }
+#adminRecentOrders td { padding-block: 7px; }
+#adminView .filter-toolbar { gap: 9px; }
+#adminView #orderSearch { flex: 2 1 242px; }
+#adminView .filter-toolbar select { flex: 1 1 134px; }
+#adminView .filter-toolbar input[type=date] { flex: 0 1 139px; min-width: 134px; }
+#adminView .filter-toolbar .order-overdue-days { flex: 0 0 112px; }
+#adminView input[type=search] {
+  padding-left: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%237b8ba3' stroke-width='2' stroke-linecap='round' xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle cx='10.5' cy='10.5' r='7.5'/%3E%3Cpath d='m16 16 5 5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: 10px center;
+}
+#orderFilterSummary { margin: 11px 0; line-height: 1.5; }
+#orderPagination { justify-content: center; margin-top: 14px; }
+#adminView button.small { min-height: 30px; font-size: 13px; padding: 4px 8px; }
+#adminOrders table { min-width: 1090px; }
+#adminOrders :is(th,td) { padding: 9px 7px; }
+#orderRows td:nth-child(1), #orderRows td:nth-child(3) { white-space: nowrap; }
+#orderRows td:nth-child(4) { min-width: 95px; }
+#orderRows td:nth-child(2) { min-width: 62px; }
+#orderRows td:nth-child(7) { min-width: 124px; }
+#orderRows td:is(:nth-child(8),:nth-child(9)) { min-width: 89px; color: #53657d; }
+#adminOrders .order-note-column { min-width: 96px; }
+#orderRows .order-note-button { max-width: 9em; }
+#adminView #orderRows .order-status-control { width: 92px; min-width: 92px; font-size: 13px; padding: 5px 6px; min-height: 34px; }
+#adminOrders .order-status-feedback:empty { display: none; }
+#adminOrders td:has(> .order-status-control) { position: relative; }
+#adminOrders .order-status-feedback { position: absolute; z-index: 1; left: 7px; top: calc(50% + 16px); line-height: 15px; padding-inline: 3px; background: #fff; border-radius: 4px; }
+#adminOrders .order-status-feedback[data-state=error] { background: #fff1ef; }
+#adminView :is(#adminOrders,#adminLabels) .table-wrap { max-height: max(390px, calc(100dvh - 285px)); overscroll-behavior-x: contain; }
+#adminView :is(#adminOrders,#adminLabels) table { border-collapse: separate; border-spacing: 0; }
+#adminView :is(#adminOrders,#adminLabels) th { position: sticky; top: 0; z-index: 2; }
+#adminOrders tr > :last-child:not([colspan]) { position: sticky; right: 0; box-shadow: -1px 0 0 var(--line); }
+#adminOrders tr > td:last-child:not([colspan]) { background: #fff; }
+.order-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 6px; font-size: 12px; }
+.order-pill::before { content: ""; height: 5px; width: 5px; border-radius: 50%; background: currentColor; }
+.order-pill, #orderRows select:has(:checked) { color: #1d56c1; background: #eaf2ff; border-color: #c8defb; }
+.order-pill:is([data-state=待取件],[data-state=待补取]), #orderRows select:has(:is([value=待取件],[value=待补取]):checked) { color: #985009; background: #fff4da; border-color: #f8ddac; }
+.order-pill:is([data-state=已送达],[data-state=已完结]), #orderRows select:has(:is([value=已送达],[value=已完结]):checked) { color: #08785d; background: #e1f7f1; border-color: #b4e7da; }
+.order-pill:is([data-state=异常],[data-state=未找到],[data-state=已退单]), #orderRows select:has(:is([value=异常],[value=未找到],[value=已退单]):checked) { color: #b42727; background: #fff0ee; border-color: #faccc7; }
+#orderRows select option { background: #fff; color: var(--ink); }
+#adminLabels #labelSearch { flex: 2 1 280px; }
+#adminLabels #washBatchSelect { flex: 1 1 230px; }
+#adminLabels .settlement-bulk-bar { border-color: #cedff9; background: #f2f7ff; }
+#adminLabels .settlement-summary, #adminView .mini-stats > div, #adminView .stat-grid div { background: #f6f9fd; }
+#adminLabels .table-wrap { margin-top: 12px; }
+#adminLabels .toolbar + .toolbar { margin-top: 10px; }
+#adminLabels [data-label-row].selected { background: #eaf3ff; }
+#adminView .panel > .hint { line-height: 1.6; }
+#adminView .admin-section > * { min-width: 0; }
+body[data-app-mode=admin] dialog { color: var(--ink); border-radius: 16px; border: 0; }
+body[data-app-mode=admin] dialog::backdrop { background-color: #0c1f3e52; }
+body[data-app-mode=admin] #orderDialog {
+  position: fixed; margin: 0 0 0 auto; inset: 0 0 0 auto; max-height: none; height: 100dvh;
+  width: min(1050px,98vw); max-width: none; border-radius: 16px 0 0 16px; box-shadow: -8px 0 32px #1b26332a;
+}
+body[data-app-mode=admin] #orderDialog .modal-head { z-index: 3; padding: 12px 18px; }
+body[data-app-mode=admin] #orderDialog .order-detail-overview :is(th,td) { padding: 7px; }
+.order-item-table button + button { margin-left: 4px; }
+body[data-app-mode=admin] #orderDialog .order-detail-tools { border-color: var(--line); background: #f7faff; }
+body[data-app-mode=admin] #orderDialogBody { grid-template-columns: minmax(0,1fr); }
+
+/* Production tools */
+#adminView .rule-explainer { margin: 12px 0; border-color: var(--line); color: #49617e; background: #f4f8ff; }
+#adminView .rule-explainer summary, .label-tools summary { cursor: pointer; font-weight: 550; }
+#adminView .reconciliation-batch-summary, #adminView .reconciliation-total-cost { background: #f2f7ff; color: #2453a4; border-color: #dbe9ff; margin: 0; }
+#adminView .reconciliation-cost { color: #435b78; font-weight: 550; }
+#adminView .reconciliation-panel h2 { font-size: 18px; }
+#adminView :is(button.danger,button.ghost.danger), #orderDialog button.danger { color: var(--red); border-color: #f3b9b4; background: #fff; }
+#adminLabels .settlement-summary { flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+#adminLabels #labelSelectedCount { margin-left: auto; font-weight: 600; color: var(--brand-deep); }
+.label-tools { display: inline-block; margin: 0 6px 10px 0; border-radius: 8px; border: 1px solid var(--line); vertical-align: top; }
+.label-tools summary { color: #345380; padding: 8px 12px; font-size: 13px; }
+.label-tools[open] { display: block; background: #f5f9ff; padding: 0 12px 12px; margin-right: 0; border-color: #cfe1ff; }
+.label-tools[open] summary { padding-inline: 0; color: var(--brand-deep); margin-bottom: 6px; }
+#adminLabels .label-tools .settlement-bulk-bar { padding: 0; margin: 0; background: transparent; border: none; }
+#adminLabels .settlement-bulk-actions { justify-content: start; width: 100%; }
+#adminLabels .settlement-bulk-select { flex: 1 1 200px; }
+#adminLabels #washPrintBatchMessage:empty { display: none; }
+#adminLabels .table-wrap table { min-width: 1110px; }
+#adminLabels #labelRows td { padding: 8px 5px; }
+#adminLabels th { padding: 9px 5px; }
+#labelRows .actions.compact { display: grid; grid-template-columns: repeat(2,1fr); gap: 5px; margin: 0; }
+#adminLabels .actions.compact button { font-size: 12px; padding: 4px 6px; white-space: nowrap; font-weight: 500; }
+#labelRows .settlement-editor { min-width: 175px; }
+#labelRows .settlement-category-select { font-size: 13px; max-width: 215px; }
+#labelRows td:is(:nth-child(4),:nth-child(6),:nth-child(7)) { min-width: 58px; }
+#adminLabels tr.selected td { background: #ebf4ff; }
+#adminView .admin-section > .panel > .hint:first-child { margin: 0 0 10px; }
+#adminBatches .table-wrap { margin-top: 12px; }
+
+/* Exception desk */
+#adminExceptions .exception-center { position: relative; }
+#adminExceptions .exception-heading { justify-content: end; }
+#adminExceptions .exception-heading button { font-size: 13px; padding: 6px 10px; }
+#adminExceptions [data-new-factory-exception] { background: #fff; color: var(--brand-deep); border-color: #bad1ff; }
+#adminExceptions .exception-queue-selector { gap: 4px; }
+#adminExceptions .exception-queue-selector button { color: #465a76; border: none; padding-inline: 14px; font-weight: 600; }
+#adminExceptions .exception-queue-selector button[aria-pressed=true] { background: var(--tint); color: var(--brand-deep); }
+#adminExceptions .exception-stats { gap: 10px; margin: 14px 0 6px; }
+#adminExceptions .exception-stats > :is(button,div) {
+  display: flex; flex-direction: row-reverse; justify-content: space-between; gap: 5px; align-items: center;
+  min-width: 0; padding: 10px 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink);
+}
+#adminExceptions .exception-stats .local-stat:hover { border-color: #aac6ff; }
+#adminExceptions .exception-stats [aria-pressed=true] { border-color: #94b9ff; background: #f2f7ff; }
+#adminExceptions .exception-stats strong { font-size: 22px; font-weight: 650; }
+#adminExceptions .exception-stats span { color: #475a78; font-size: 13px; }
+#adminExceptions .local-stat[aria-pressed=true] :is(span,strong) { color: var(--brand-deep); }
+#adminExceptions .local-filter-strip {
+  display: grid; grid-template-columns: minmax(255px, 1fr) minmax(0,2fr); gap: 10px; align-items: start;
+}
+#adminExceptions .exception-search-bar { box-shadow: none; padding: 0; border: 0; position: static; }
+#adminExceptions .exception-search-bar .input { font-size: 14px; min-height: 38px; }
+#adminExceptions .exception-filter-toolbar { margin: 0; gap: 8px; flex-wrap: nowrap; }
+#adminExceptions .exception-filter-toolbar .field-group { flex: 1; min-width: 0; }
+#adminExceptions .exception-filter-toolbar :is(.input,button) { font-size: 13px; white-space: nowrap; min-height: 38px; }
+#adminExceptions .local-more-filters { margin: 10px 0 0; color: #476080; }
+#adminExceptions :is(.local-more-filters,.local-ticket-more) summary { cursor: pointer; font-size: 13px; font-weight: 550; }
+#adminExceptions .exception-worklist { margin-top: 12px; padding-top: 12px; }
+#adminExceptions .exception-worklist h3 { font-size: 16px; }
+#adminExceptions .exception-worklist .section-heading { flex-direction: row; align-items: center; }
+#adminExceptions .exception-worklist .section-heading strong { font-size: 13px; font-weight: 500; color: var(--muted); }
+#adminExceptions .exception-customer-group { padding: 0; background: white; border-color: var(--line); border-radius: 11px; overflow: hidden; }
+#adminExceptions .exception-customer-heading { background: #f4f7fc; padding: 9px 14px; margin: 0; border-bottom: 1px solid var(--line); }
+#adminExceptions .exception-customer-heading [data-exception-customer-count] { color: var(--brand-deep); }
+#adminExceptions .exception-customer-group > .card-list { gap: 0; }
+#adminExceptions .exception-ticket-card {
+  position: relative; border: 0; border-radius: 0; padding: 14px 16px;
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(184px,20%); column-gap: 20px; align-items: start;
+}
+#adminExceptions .exception-ticket-card.urgent { border-left: 3px solid var(--red); background: #fffafa; }
+#adminExceptions .exception-ticket-card + .exception-ticket-card { border-top: 1px solid var(--line); }
+#adminExceptions .exception-ticket-card > * { grid-column: 1; min-width: 0; overflow-wrap: anywhere; }
+#adminExceptions .exception-ticket-card .exception-ticket-actions {
+  grid-column: 2; grid-row: 1/span 10; display: flex; flex-direction: column; align-items: stretch;
+  border-left: 1px solid var(--line); padding-left: 16px; gap: 8px; margin: 0;
+}
+#adminExceptions .exception-ticket-actions button { min-height: 35px; padding: 6px; font-size: 13px; }
+#adminExceptions .exception-ticket-actions button[data-status=处理中]:enabled { color: #fff; background: var(--brand); border-color: var(--brand); }
+#adminExceptions .exception-ticket-actions button[data-status=处理中]:enabled:hover { background: var(--brand-deep); }
+#adminExceptions .exception-ticket-actions button[data-status=已解决] { color: var(--brand-deep); background: #f5f9ff; border-color: #c9dcff; }
+#adminExceptions .exception-ticket-card .card-head { margin: 0; }
+#adminExceptions .exception-ticket-description { font-size: 14px; font-weight: 550; margin: 6px 0; }
+#adminExceptions .exception-ticket-meta { margin: 5px 0; gap: 5px; align-items: center; }
+#adminExceptions .exception-ticket-meta span { background: #f2f6fb; color: #4c617c; font-size: 12px; }
+#adminExceptions .exception-handling-line { margin: 5px 0; font-size: 13px; }
+#adminExceptions .local-order-link { min-height: 24px; padding: 2px 6px; font-size: 12px; }
+.local-ticket-more { font-size: 13px; padding: 4px 0; }
+.local-ticket-more[open] button { display: block; width: 100%; margin: 6px 0 0; }
+#adminExceptions .exception-ticket-card > .hint { font-size: 12px; margin: 3px 0; }
+#adminExceptions .exception-ticket-card > button { justify-self: start; min-height: 30px; }
+@media (min-width: 1090px) {
+  #adminExceptions .exception-heading { float: right; }
+  #adminExceptions .exception-queue-selector { margin: 0; }
+  #exceptionCustomerStats { clear: both; }
+}
+@media (max-width: 1150px) {
+  #adminExceptions .exception-heading { justify-content: start; }
+  #adminExceptions .exception-filter-toolbar { flex-wrap: wrap; margin-top: 8px; }
+  #adminExceptions .exception-filter-toolbar .field-group { flex-basis: 120px; }
+  #adminExceptions .exception-stats > :is(button,div) { padding: 8px 10px; }
+  #adminExceptions .exception-stats strong { font-size: 18px; }
+  #adminView .dashboard-card { padding: 14px; }
+  #adminView .dashboard-card i:first-of-type { width: 36px; height: 36px; border-radius: 11px; }
+  .overdue-breakdown-card { gap: 6px; grid-template-columns: 46px 92px 1fr 2.6em 110px; }
+  .overdue-breakdown-panel { padding: 15px; }
+  .overview-attention { grid-template-columns: minmax(270px,.85fr) 1.6fr; }
+  #adminView .alert-card { padding: 12px; column-gap: 9px; }
+  #adminView > .hero-panel :is(button,.file-button) { padding-inline: 9px; font-size: 13px; }
+  #adminView .filter-toolbar #orderSearch { flex-basis: calc(100% - 390px); }
+  .topbar { padding-inline: 16px; gap: 10px; }
+  #sessionLabel { max-width: 17vw; }
+}
+@media (max-width: 900px) {
+  #adminView { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto 1fr; padding: 0 14px; }
+  #adminView > .subtabs {
+    grid-area: 1/1; position: relative; top: 0; flex-direction: row; overflow: auto; height: auto;
+    margin-inline: -14px; padding: 8px 14px; border-bottom: 1px solid var(--line); border-right: 0; scrollbar-width: none;
+  }
+  #adminView .subtab { min-height: 36px; font-size: 13px; padding: 6px 11px; gap: 6px; }
+  .local-nav-label,.nav-header, #adminView .subtab svg, #sessionLabel { display: none; }
+  #adminView > .hero-panel { grid-area: 2/1; margin-top: 0; }
+  #adminView > .admin-section { grid-area: 3/1; }
+  #sectionTitle { font-size: 20px; }
+  #adminView > .hero-panel > .toolbar { gap: 6px; }
+  .dashboard-grid { gap: 10px; }
+  #adminView .dashboard-card strong { font-size: 28px; }
+  #adminView .dashboard-card strong::after { font-size: 11px; }
+  #adminView .dashboard-card { padding: 12px; }
+  #adminView .dashboard-card i:first-of-type { width: 32px; height: 32px; align-self: start; }
+  .overview-attention { grid-template-columns: minmax(0,1fr); }
+  .overview-alerts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #adminExceptions .exception-ticket-card { grid-template-columns: minmax(0,1fr); gap: 0; }
+  #adminExceptions .exception-ticket-card .exception-ticket-actions {
+    grid-column: 1; grid-row: auto; flex-direction: row; flex-wrap: wrap; border-left: 0; padding: 8px 0 0; align-items: center;
+  }
+  #adminExceptions .exception-ticket-actions button { padding: 5px 9px; }
+}
+@media (max-width: 760px) {
+  :root { --topbar-height: 56px; }
+  .topbar { padding: 0 12px; gap: 8px; }
+  .brand { gap: 8px; }
+  .brand h1 { font-size: 16px; }
+  .brand-mark { width: 34px; height: 34px; border-radius: 10px; }
+  .brand-mark svg { width: 22px; }
+  .session-actions { gap: 6px; }
+  #signOutBtn { padding: 6px 9px; }
+  #signOutBtn svg, .quick-order, #overviewDate, .format-label { display: none; }
+  .portal summary { gap: 3px; padding-inline: 5px; }
+  .portal summary i:last-child { display: none; }
+  body[data-app-mode=admin] { --gap: 12px; }
+  body:not(.has-access):has(#loginPanel) main { padding: 16px 16px 40px; align-items: start; }
+  body:not(.has-access) .layout .side { align-self: start; max-width: 430px; }
+  body #loginPanel, .role-page #loginPanel {
+    width: 100%; max-width: 430px; min-height: 0; padding: 24px; border-radius: 18px; gap: 10px;
+  }
+  #loginPanel::before { position: static; height: clamp(100px,22svh,188px); display: block; margin: -24px -24px 10px; background-size: auto 103%, cover; }
+  #loginPanel .connection-status { display: none; }
+  #loginPanel .connection-status[data-state=error] { display: flex; max-width: 100%; }
+  #loginPanel h2 { font-size: 22px; margin-bottom: 4px; }
+  #loginPanel .input { font-size: 16px; }
+  #adminView > .hero-panel > .toolbar { width: 100%; flex-direction: row; display: grid; grid-template-columns: auto auto auto auto; }
+  #adminView > .hero-panel :is(button,.file-button) { padding: 7px; gap: 4px; font-size: 12px; }
+  #adminView > .hero-panel [data-icon] { display: none; }
+  #adminView > .hero-panel h2 { display: none; }
+  .dashboard-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #adminExceptions .exception-stats { grid-template-columns: repeat(5,minmax(0,1fr)); gap: 4px; }
+  #adminExceptions .exception-stats > :is(button,div) { flex-direction: column; justify-content: center; padding: 6px; }
+  #adminExceptions .exception-stats span { font-size: 11px; }
+  #adminExceptions #exceptionCustomerStats > :is(button,div) { padding: 6px 1px; }
+  #adminExceptions .exception-stats.legacy-stats { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (max-width: 640px) {
+  #adminView { padding-inline: 10px; }
+  #adminView > .subtabs { margin-inline: -10px; }
+  #adminView .toolbar { flex-direction: row; align-items: center; }
+  #adminView :is(.exception-center, .table-panel) { padding: 12px; }
+  #adminView .filter-toolbar { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  #adminView .filter-toolbar :is(.input,#clearOrderFiltersBtn) { font-size: 13px; width: 100%; min-width: 0; min-height: 40px; }
+  #adminView .filter-toolbar :is(#orderSearch,#clearOrderFiltersBtn,#orderCustomOverdueDays) { grid-column: 1/-1; }
+  #adminView .dashboard-card i:first-of-type svg { width: 19px; }
+  #adminView .dashboard-card strong { font-size: 26px; }
+  #adminView .dashboard-card { gap: 5px; }
+  .overview-alerts { gap: 10px; }
+  #adminView .alert-card { grid-template-columns: 1fr auto; gap: 0 4px; background: var(--wash); border-color: transparent; min-height: 60px; }
+  #adminView .alert-card i, #adminView .alert-card small { display: none; }
+  #adminView .alert-card span { align-self: center; font-size: 14px; }
+  #adminView .alert-card strong { grid-area: 1/2; font-size: 24px; }
+  #adminView .overdue-breakdown-card { grid-template-columns: 46px 92px minmax(20px,1fr) 30px; gap: 2px 6px; padding-block: 6px; }
+  .overdue-breakdown-card small { grid-column: 1/3; grid-row: 2; text-align: left; font-size: 11px; }
+  .overdue-breakdown-card i { grid-area: 1/3/3; }
+  .overdue-breakdown-card strong { grid-area: 1/4/3; }
+  #adminExceptions .exception-heading .toolbar { display: grid; grid-template-columns: repeat(3,1fr); gap: 5px; width: 100%; }
+  #adminExceptions .exception-heading button { font-size: 12px; padding: 5px 2px; }
+  #adminExceptions .exception-queue-selector button { flex: 1; padding-inline: 2px; font-size: 13px; }
+  #adminExceptions .exception-ticket-card { padding: 12px; }
+  #adminExceptions .exception-ticket-card .card-head { flex-wrap: wrap; gap: 4px; }
+  #adminExceptions .exception-filter-toolbar { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: end; }
+  #adminExceptions .exception-filter-toolbar .field-group { min-width: 0; }
+  #adminExceptions .exception-customer-heading { flex-wrap: wrap; gap: 5px; }
+  #adminExceptions .exception-ticket-actions button { flex-grow: 1; }
+  #orderDialog .modal-head h2 { font-size: 15px; }
+  #orderDialog .modal-head button { white-space: nowrap; }
+  #adminView .toolbar .input { min-width: 115px; }
+}
+@media (max-width: 370px) {
+  .portal summary span { display: none; }
+  #adminView > .hero-panel > .toolbar { grid-template-columns: 1fr 1fr; }
+  #adminView .dashboard-card span { font-size: 14px; }
+  #adminView .dashboard-card small { font-size: 11px; }
+  #adminView .dashboard-card strong { font-size: 23px; }
+  #adminView .alert-card span { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+/* Compact records keep the same table cells, selects, edit actions and row IDs. */
+@media (max-width: 760px) {
+  #adminView :is(#adminRecentOrders, #adminOrders, #adminLabels) .table-wrap,
+  #orderDialog .order-detail-items .table-wrap {
+    max-height: none; border: none; overflow: visible;
+  }
+  #adminView :is(#adminRecentOrders,#adminOrders,#adminLabels) .table-wrap table,
+  #orderDialog .order-detail-items table { display: block; min-width: 0; }
+  #adminView :is(#adminRecentOrders,#adminOrders,#adminLabels) thead,
+  #orderDialog .order-detail-items thead {
+    position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%);
+  }
+  #adminView :is(#adminRecentOrders,#adminOrders,#adminLabels) tbody,
+  #orderDialog .order-detail-items tbody { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); }
+  #adminView :is(#adminRecentOrders,#adminOrders,#adminLabels) tbody tr,
+  #orderDialog .order-detail-items tbody tr {
+    display: grid; padding: 12px; grid-template-columns: minmax(0,1fr) minmax(0,1.45fr) 90px;
+    gap: 6px; align-items: center; background: #fff; border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  #adminView :is(#adminRecentOrders,#adminOrders,#adminLabels) tbody tr td,
+  body[data-app-mode=admin] #orderDialog .order-detail-items tbody td {
+    min-width: 0; padding: 0; font-size: 13px; border: 0; position: static; box-shadow: none;
+    overflow-wrap: anywhere; white-space: normal; background: transparent;
+  }
+  #adminView :is(#adminRecentOrders,#adminOrders) tbody tr td:nth-child(1) { grid-area: 1/1/2/3; font-size: 14px; font-weight: 650; }
+  #adminView :is(#adminRecentOrders,#adminOrders,#adminLabels) tbody tr td[colspan] { grid-column: 1/-1; }
+  #adminView :is(#adminRecentOrders,#adminOrders) tbody tr td:nth-child(2) { grid-area: 2/1; font-weight: 600; }
+  #adminView :is(#adminRecentOrders,#adminOrders) tbody tr td:nth-child(3) { grid-area: 2/2; }
+  #adminView :is(#adminRecentOrders,#adminOrders) tbody tr td:nth-child(4) { grid-area: 3/1/4/3; color: #465f7b; }
+  #adminView :is(#adminRecentOrders,#adminOrders) tbody tr td:nth-child(5) { grid-area: 1/3; justify-self: end; }
+  #adminView :is(#adminRecentOrders td:nth-child(6),#orderRows td:nth-child(10)) { grid-area: 2/3; text-align: right; }
+  #adminRecentOrders td:nth-child(6)::after, #orderRows td:nth-child(10)::after { content: " 件"; color: var(--muted); }
+  #adminRecentOrders td:nth-child(7) { grid-area: 3/3; justify-self: end; }
+  #adminOrders #orderRows tr td:nth-child(6) { grid-area: 3/3; color: #b35219; font-size: 12px; text-align: right; }
+  #orderRows td:nth-child(7) { grid-area: 4/1/5/4; }
+  #adminOrders #orderRows tr td:is(:nth-child(8),:nth-child(9)) { grid-column: 1/-1; color: var(--muted); font-size: 12px; }
+  #orderRows td:nth-child(8)::before { content: "付款　"; }
+  #orderRows td:nth-child(9)::before { content: "下单　"; }
+  #orderRows td:nth-child(11) { grid-column: 1/3; }
+  #orderRows td:nth-child(12) { grid-column: 3; justify-self: end; }
+  #adminView #orderRows .order-note-button { max-width: 100%; padding: 6px 4px; }
+  #adminView #orderRows [data-detail] { background: var(--tint); padding: 7px 14px; }
+  #adminView #orderRows .order-status-control { min-height: 38px; width: 90px; min-width: 0; }
+  #adminView #orderRows td .order-status-feedback { text-align: right; position: static; }
+  #adminLabels .toolbar[aria-label="水洗标翻页"] span:last-child { display: none; }
+  #adminLabels .toolbar[aria-label="水洗标翻页"] { gap: 4px; justify-content: space-between; }
+  #labelPageInfo { font-size: 11px; }
+  #adminLabels .settlement-summary { font-size: 12px; }
+  #adminLabels .settlement-summary :is(.success,.warn) { padding: 4px 5px; }
+  #adminLabels .label-tools summary { padding: 8px; }
+  #adminLabels .toolbar > .input { min-width: 0; }
+  #adminLabels .toolbar #labelSearch { flex-basis: 100%; order: -1; }
+  #adminLabels .toolbar #washBatchSelect { flex-basis: 100%; }
+  #adminLabels .toolbar #confirmSuggestedSettlementBtn:disabled { display: none; }
+  #adminLabels #labelRows tr[data-label-row] { grid-template-columns: auto 1fr 1fr; }
+  #adminLabels #labelRows tr.selected { background: #eef5ff; border-color: #a8c7ff; }
+  #labelRows td:nth-child(1) { grid-area: 1/1; }
+  #labelRows td:nth-child(2) { grid-area: 1/2; font-weight: 700; }
+  #labelRows td:nth-child(3) { grid-area: 5/1/6/3; }
+  #labelRows td:nth-child(4) { grid-area: 2/1/3/3; }
+  #labelRows td:nth-child(5) { grid-area: 2/3; text-align: right; }
+  #labelRows td:nth-child(6) { grid-area: 3/1/4/4; }
+  #labelRows td:nth-child(7) { grid-area: 4/1/5/3; }
+  #labelRows td:nth-child(8) { grid-area: 7/1/8/4; }
+  #labelRows td:nth-child(9) { grid-area: 1/3; justify-self: end; }
+  #labelRows td:nth-child(10) { grid-area: 4/3; text-align: right; }
+  #labelRows td:nth-child(10)::before { content: "实付 ¥"; }
+  #labelRows td:nth-child(11) { grid-area: 5/3; text-align: right; }
+  #labelRows td:nth-child(12) { grid-area: 6/1/7/4; }
+  #labelRows td:nth-child(12)::before { content: "打印批次  "; color: var(--muted); }
+  #labelRows td:nth-child(13) { grid-area: 8/1/9/4; }
+  #labelRows .settlement-editor { min-width: 0; }
+  #labelRows .settlement-category-select { max-width: none; }
+  #labelRows .settlement-other-fields { grid-template-columns: minmax(0,1fr) 65px 74px; }
+  #adminView #labelRows .settlement-editor .input { min-width: 0; }
+  #orderDialog .order-item-scroll-hint { display: none; }
+  #orderDialog .order-detail-items tr td:first-child { grid-column: 1/3; font-weight: 700; }
+  #orderDialog .order-detail-items tr td:nth-child(5) { grid-area: 1/3; justify-self: end; }
+  #orderDialog .order-detail-items tr td:nth-child(2),
+  #orderDialog .order-detail-items tr td:nth-child(3) { grid-column: 1/-1; }
+  #orderDialog .order-detail-items tr td:nth-child(4) { grid-column: 1/3; }
+  #orderDialog .order-detail-items tr td:nth-child(4)::before { content: "结算品类  "; color: var(--muted); }
+  #orderDialog .order-detail-items tr td:nth-child(6) { text-align: right; }
+  #orderDialog .order-detail-items tr td:nth-child(7) { grid-column: 1/-1; text-align: right; }
+}

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 400" fill="none">
+  <defs>
+    <linearGradient id="sky" x2=".75" y2="1">
+      <stop stop-color="#c9e3ff"/><stop offset="1" stop-color="#b2d4ff"/>
+    </linearGradient>
+    <linearGradient id="white" x2=".2" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#f0f7ff"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".6" y2=".9">
+      <stop stop-color="#1a3e91"/><stop offset="1" stop-color="#447ef4"/>
+    </linearGradient>
+    <linearGradient id="fabric" x2=".3" y2=".95">
+      <stop stop-color="#609cff"/><stop offset="1" stop-color="#2764de"/>
+    </linearGradient>
+    <linearGradient id="mint" x2=".2" y2=".9">
+      <stop stop-color="#6fdfd2"/><stop offset="1" stop-color="#24b6b1"/>
+    </linearGradient>
+    <clipPath id="round"><circle cx="209" cy="244" r="62"/></clipPath>
+    <g id="bubble" fill="white" fill-opacity=".35" stroke="#fff" stroke-width="2">
+      <circle r="15"/><path d="M-9-3Q-7-9-2-9" stroke-linecap="round" fill="none"/>
+    </g>
+    <path id="spark" d="M0-14Q1-1 13 0 1 1 0 14-1 1-13 0-1-1 0-14" fill="white"/>
+  </defs>
+  <path fill="url(#sky)" d="M43 267C17 179 124 178 140 99 155 28 258 14 308 64 353 108 434 86 448 177 464 277 385 337 271 341 165 346 65 342 43 267Z"/>
+  <ellipse cx="242" cy="337" rx="204" ry="21" fill="#a5c6f2" opacity=".48"/>
+  <ellipse cx="252" cy="335" rx="160" ry="11" fill="#8aafe5" opacity=".37"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <!-- A rail and a freshly laundered shirt -->
+    <path d="M313 323V85q0-11 11-11h77q11 0 11 11v238" stroke="#7fa7e7" stroke-width="7"/>
+    <path d="M353 81a9 9 0 1 1 13 8q-6 3-6 10l-39 23h78l-39-23" stroke="#4372c4" stroke-width="4"/>
+    <path d="M342 107q18 8 36 0l33 16-13 33-13-5v66q-30 7-64-1l1-65-16 5-10-33z" fill="url(#fabric)"/>
+    <path d="M342 107q15 26 36 0" stroke="#1d54bd" stroke-width="5"/>
+    <path d="M381 142v15q-9 6-17 0v-15z" fill="#2a64d4" stroke="#98c3ff" stroke-width="1.4"/>
+    <path d="m400 124-10 28M326 198q29 7 58 2" stroke="#8abaff" stroke-width="2"/>
+    <!-- Washing machine -->
+    <rect x="114" y="115" width="207" height="218" rx="19" fill="#83acf0"/>
+    <rect x="105" y="115" width="204" height="218" rx="17" fill="url(#white)" stroke="#a3c7fd" stroke-width="2"/>
+    <path d="M105 163h203" stroke="#c8dbfb" stroke-width="2"/>
+    <rect x="123" y="132" width="50" height="15" rx="4" fill="#e5edff" stroke="#bfd5f9"/>
+    <path d="M136 137h23" stroke="#adc8f5" stroke-width="3"/>
+    <rect x="201" y="130" width="52" height="18" rx="4" fill="#355487"/>
+    <path d="M211 139h16m6 0h4" stroke="#82f9e3" stroke-width="4"/>
+    <circle cx="278" cy="139" r="13" fill="#bfd7fd"/>
+    <circle cx="278" cy="137" r="11" fill="#659df6"/>
+    <path d="m279 135 3-5" stroke="white" stroke-width="3"/>
+    <circle cx="209" cy="246" r="74" fill="#bfd9ff"/>
+    <circle cx="209" cy="243" r="71" fill="#fff"/>
+    <circle cx="209" cy="244" r="62" fill="url(#glass)" stroke="#7da3ed" stroke-width="3"/>
+    <g clip-path="url(#round)">
+      <path d="M134 253q18-23 50-8c37 19 65-12 84-19l12 90H124Z" fill="#53deee"/>
+      <path d="M141 260q27-26 66-6t72-8v72H135Z" fill="#57baff"/>
+      <path d="M139 269q25 23 79 0t73-7l-4 54H147Z" fill="#508eff"/>
+      <path d="M160 234q7-27 32-34" stroke="white" stroke-width="8" opacity=".84"/>
+      <circle cx="230" cy="225" r="7" fill="#8edaff"/><circle cx="244" cy="211" r="3" fill="#fff"/>
+      <circle cx="196" cy="262" r="4" fill="#e2fffd"/><circle cx="184" cy="268" r="2" fill="#fff"/>
+    </g>
+    <!-- Folded towels -->
+    <rect x="135" y="95" width="119" height="20" rx="10" fill="#2b72e7"/>
+    <rect x="142" y="77" width="108" height="18" rx="9" fill="#fff"/>
+    <rect x="154" y="57" width="91" height="20" rx="10" fill="url(#mint)"/>
+    <path d="M146 105h48m-33-39h34" stroke="#c7f8ff" stroke-width="3" opacity=".68"/>
+    <!-- Detergent and leafy sprig -->
+    <path d="M82 273q-3-50-40-58 0 34 40 58Z" fill="#2dbaac"/>
+    <path d="M82 270q36-32 18-74-25 13-18 74" fill="#65d6bd"/>
+    <path d="M84 276q-7-37-30-50m31 53q-4-36 10-67" stroke="#229f9c" stroke-width="2"/>
+    <path d="M63 326v-41q0-12 16-21v-15h27v17l12 8q11 6 11 21v31q0 12-12 12H74q-11 0-11-12Z" fill="url(#fabric)"/>
+    <rect x="77" y="242" width="31" height="16" rx="4" fill="#1f4cb4"/>
+    <path d="M63 289q19 8 38 2t28-2v30H63Z" fill="#f9fcff"/>
+    <path d="M90 297q-12 15 0 15t0-15" fill="#49b8ef"/>
+    <!-- Laundry basket -->
+    <path d="M273 278q-3-27 19-28c20-2 27-47 49-31l39 35 11 24Z" fill="#fff"/>
+    <path d="m285 269 56-35q10-13 26 3l28 28Z" fill="#ffbb65"/>
+    <path d="M267 263h145l-12 66q-2 13-15 13h-95q-10 0-12-12Z" fill="url(#mint)"/>
+    <rect x="261" y="260" width="156" height="14" rx="7" fill="#1ca8a7"/>
+    <path d="M292 290l4 34m19-34 2 34m22-34v34m23-34-2 34m25-34-4 34" stroke="#bcf6ed" stroke-width="9"/>
+    <path d="M331 252q5-12 21-12 21 0 21 24v30q0 7-8 7h-24q-8 0-8-8v-27q0-11-12-11Z" fill="#fff1db"/>
+    <path d="M337 286h32m-32 6h32" stroke="#ffbb65" stroke-width="3"/>
+  </g>
+  <use href="#bubble" transform="translate(87 108) scale(1.35)"/>
+  <use href="#bubble" transform="translate(113 74) scale(.55)"/>
+  <use href="#bubble" transform="translate(52 162) scale(.64)"/>
+  <use href="#bubble" transform="translate(423 187) scale(.89)"/>
+  <use href="#spark" x="274" y="79"/>
+  <use href="#spark" x="70" y="188"/>
+  <use href="#spark" x="401" y="203"/>
+  <use href="#spark" transform="translate(294 60) scale(.48)"/>
+</svg>

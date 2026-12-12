@@ -3,18 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#f26a1b" />
+    <meta name="theme-color" content="#2563eb" />
     <title>工厂扫码台 - 事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/remixicon@4.6.0/fonts/remixicon.css" />
-    <link rel="stylesheet" href="./styles.css?v=131" />
-    <link rel="stylesheet" href="./local-ui.css?v=131" />
-    <link rel="stylesheet" href="./mobile-ui.css?v=131" />
+    <link rel="stylesheet" href="./styles.css?v=132" />
+    <link rel="stylesheet" href="./local-ui.css?v=132" />
+    <link rel="stylesheet" href="./mobile-ui.css?v=132" />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script defer src="./app.js?v=131"></script>
-    <script defer src="./local-ui.js?v=131"></script>
-    <script defer src="./mobile-ui.js?v=131"></script>
+    <script defer src="./app.js?v=132"></script>
+    <script defer src="./local-ui.js?v=132"></script>
+    <script defer src="./mobile-ui.js?v=132"></script>
   </head>
   <body data-app-mode="factory" class="role-page factory-page">
     <header class="topbar">
@@ -27,7 +26,7 @@
       </div>
       <div class="session-actions">
         <span id="sessionLabel">未连接</span>
-        <button id="factoryOrderSearchBtn" class="ghost factory-order-search-entry" type="button"><i class="ri-search-line" aria-hidden="true"></i><span>订单查询</span></button>
+        <button id="factoryOrderSearchBtn" class="ghost factory-order-search-entry" type="button" aria-label="订单查询"><i data-icon="search" aria-hidden="true"></i><span>订单查询</span></button>
         <button id="signOutBtn" class="ghost hidden" type="button">退出</button>
       </div>
     </header>
@@ -51,26 +50,22 @@
           <p class="work-overdue-status" role="status"></p>
         </section>
         <div class="factory-feedback-entry-bar">
-          <button id="factoryExceptionBtn" class="ghost" type="button"><i class="ri-message-2-line" aria-hidden="true"></i> 异常工单 <span id="factoryExceptionWorkCount" class="factory-work-count hidden" aria-live="polite"></span><span id="factoryExceptionFeedbackCount" class="factory-feedback-count hidden" aria-live="polite"></span></button>
-          <span class="hint">处理后台发来的问题，查看客服反馈</span>
+          <button id="factoryExceptionBtn" class="ghost" type="button"><i data-icon="alert" aria-hidden="true"></i> 异常工单 <span id="factoryExceptionWorkCount" class="factory-work-count hidden" aria-live="polite"></span><span id="factoryExceptionFeedbackCount" class="factory-feedback-count hidden" aria-live="polite"></span></button>
         </div>
         <div class="split factory-grid">
           <section class="panel scanner-panel">
             <div class="card-head scanner-heading">
               <div>
-                <h2>整批扫码作业</h2>
-                <p class="hint">先连续扫完整批，确认无误后再统一处理；工厂扫码优先于配送员漏点状态。</p>
+                <h2>扫码作业</h2>
               </div>
               <strong id="factoryScanCount" class="scan-count">待提交 0 件</strong>
             </div>
             <div class="scan-mode-picker" aria-label="选择扫码作业模式">
               <button id="factoryInBtn" class="scan-mode-button scan-in" type="button" aria-pressed="false">
-                <strong><i class="ri-upload-2-line" aria-hidden="true"></i><span class="factory-mode-short">入库</span><span class="factory-mode-full">批量入库</span></strong>
-                <span>先扫码，最后统一入库</span>
+                <strong><i data-icon="inbound" aria-hidden="true"></i><span class="factory-mode-full">批量入库</span></strong>
               </button>
               <button id="factoryOutBtn" class="scan-mode-button scan-out" type="button" aria-pressed="false">
-                <strong><i class="ri-download-2-line" aria-hidden="true"></i><span class="factory-mode-short">出库</span><span class="factory-mode-full">批量出库</span></strong>
-                <span>先扫码，最后统一出库</span>
+                <strong><i data-icon="upload" aria-hidden="true"></i><span class="factory-mode-full">批量出库</span></strong>
               </button>
             </div>
             <div id="factoryModeStatus" class="scan-mode-status" role="status">请先选择本轮作业模式</div>
@@ -80,15 +75,15 @@
               <div><strong id="factoryPendingCount">0</strong><span>待提交</span></div>
             </div>
             <div class="toolbar wrap factory-manual-scan">
-              <label class="factory-scan-input-shell" for="barcodeInput"><i class="ri-scan-line" aria-hidden="true"></i><input id="barcodeInput" class="input" placeholder="扫码枪、二维码或手动输入水洗标" /></label>
-              <button id="manualScanBtn" type="button"><i class="ri-flashlight-fill" aria-hidden="true"></i><span>处理</span></button>
+              <label class="factory-scan-input-shell" for="barcodeInput"><i data-icon="scan" aria-hidden="true"></i><input id="barcodeInput" class="input" placeholder="扫码或输入水洗标" aria-label="水洗标" autocomplete="off" enterkeyhint="done" /></label>
+              <button id="manualScanBtn" type="button">加入批次</button>
             </div>
-            <p id="scanResult" class="scan-feedback idle" role="status" aria-live="assertive">选择作业模式后，可用扫码枪、手动输入或打开手机摄像头识别二维码和条形码。</p>
+            <p id="scanResult" class="scan-feedback idle" role="status" aria-live="assertive">支持扫码枪、手机摄像头和手动输入</p>
             <div id="factoryReturnScanAlert" class="factory-return-scan-alert hidden">
               <div role="alert"><strong id="factoryReturnScanTitle"></strong><p id="factoryReturnScanDetail"></p></div>
               <button id="dismissFactoryReturnScanAlert" class="ghost" type="button">知道了</button>
             </div>
-            <button id="factoryCameraToggleBtn" class="ghost factory-camera-toggle hidden" type="button"><i class="ri-camera-line" aria-hidden="true"></i><span>打开手机摄像头扫码</span></button>
+            <button id="factoryCameraToggleBtn" class="ghost factory-camera-toggle hidden" type="button"><i data-icon="camera" aria-hidden="true"></i><span>打开手机摄像头扫码</span></button>
             <div id="factoryCameraPanel" class="factory-camera-panel hidden">
               <video id="scanVideo" class="scan-video" muted autoplay playsinline></video>
               <div class="toolbar wrap factory-camera-actions">
@@ -105,11 +100,10 @@
               <div class="card-head">
                 <div>
                   <h3 id="factoryScanQueueTitle">待提交批次</h3>
-                  <p class="hint">扫码只会加入这里，点击确认后才会修改订单状态。</p>
                 </div>
                 <strong id="factoryQueueCount" class="factory-label-count">0 件</strong>
               </div>
-              <p id="factoryScanQueueEmpty" class="factory-label-empty">当前还没有扫码记录。</p>
+              <p id="factoryScanQueueEmpty" class="factory-label-empty">本批暂无水洗标</p>
               <ol id="factoryScanQueue" class="factory-scan-queue hidden"></ol>
               <div class="toolbar wrap factory-batch-actions">
                 <button id="submitFactoryScanBatchBtn" type="button" disabled>确认整批处理</button>
@@ -136,7 +130,7 @@
               </div>
               <div class="toolbar factory-daily-head-actions">
                 <button id="factoryDailyCollapseBtn" class="ghost" type="button" aria-expanded="false">展开</button>
-                <button id="refreshFactoryDailyBtn" class="ghost" type="button">刷新清单</button>
+              <button id="refreshFactoryDailyBtn" class="ghost" type="button"><i data-icon="refresh" aria-hidden="true"></i>刷新清单</button>
               </div>
             </div>
             <div class="factory-daily-tabs" role="tablist" aria-label="切换出入库清单">
@@ -159,7 +153,7 @@
                 <form id="factoryScanHistoryViewForm" class="factory-scan-history-form">
                   <label class="field-group"><span>清单类型</span><select id="factoryScanHistoryViewType" class="input"><option value="factory_in">入库</option><option value="factory_out">出库</option></select></label>
                   <label class="field-group"><span>扫码日期</span><input id="factoryScanHistoryViewDate" class="input" type="date" required /></label>
-                  <label class="field-group"><span>搜索清单</span><input id="factoryScanHistoryViewSearch" class="input" type="search" placeholder="水洗标、订单号、姓名或手机号" autocomplete="off" /></label>
+                  <label class="field-group"><span>搜索清单</span><input id="factoryScanHistoryViewSearch" class="input" type="search" placeholder="水洗标、单号、姓名或电话" autocomplete="off" /></label>
                   <button type="submit">查询</button>
                 </form>
                 <p id="factoryScanHistoryViewStatus" class="hint" role="status"></p>
@@ -226,8 +220,8 @@
               <button class="factory-pending-quick return" type="button" data-factory-pending-view="pending-wash-return" aria-pressed="false"><span>退洗待处理</span><strong id="factoryPendingWashReturnCount">—</strong><small>找货并扫码退回</small></button>
             </div>
             <div class="toolbar wrap factory-pending-tools">
-              <button id="factoryPendingOrderSearchBtn" type="button"><i class="ri-search-line" aria-hidden="true"></i> 查询具体订单 / 水洗标</button>
-              <button id="refreshFactoryBtn" class="ghost" type="button"><i class="ri-refresh-line" aria-hidden="true"></i> 刷新数量</button>
+              <button id="factoryPendingOrderSearchBtn" type="button"><i data-icon="search" aria-hidden="true"></i> 查订单 / 水洗标</button>
+              <button id="refreshFactoryBtn" class="ghost" type="button"><i data-icon="refresh" aria-hidden="true"></i> 刷新数量</button>
             </div>
             <label id="factoryPendingWashReturnSearchLabel" class="field-group hidden"><span>搜索退洗件</span><input id="factoryPendingWashReturnSearch" class="input" type="search" placeholder="水洗标、订单号、姓名或手机号" autocomplete="off" /></label>
             <p id="factoryPendingOverviewHint" class="hint"></p>
@@ -249,7 +243,7 @@
             <button id="factoryExceptionReported" type="button" class="ghost" aria-pressed="false"><span>已上报 · 待处理</span><span id="factoryExceptionReportedCount"></span></button>
           </div>
           <div class="factory-exception-search-row">
-            <label class="field-group"><span>搜索工单</span><input id="factoryExceptionSearch" class="input" type="search" placeholder="水洗标（可搜末四位）/ 单号 / 姓名 / 手机号" autocomplete="off" /></label>
+            <label class="field-group"><span>搜索工单</span><input id="factoryExceptionSearch" class="input" type="search" placeholder="水洗标尾号、单号、姓名或电话" title="可搜完整水洗标或末四位、订单号、姓名、手机号" autocomplete="off" /></label>
             <div class="factory-exception-mobile-tools">
               <button id="factoryExceptionHistoryToggle" type="button" class="ghost" aria-pressed="false">历史</button>
               <button id="factoryExceptionFiltersToggle" type="button" class="ghost" aria-expanded="false" aria-controls="factoryExceptionAdvanced">筛选</button>
@@ -286,10 +280,10 @@
       <div class="factory-search-sheet">
         <div class="factory-search-sheet-head">
           <h2>订单查询</h2>
-          <button class="ghost icon-button" type="button" data-close-factory-order-search aria-label="关闭订单查询"><i class="ri-close-line" aria-hidden="true"></i></button>
+          <button class="ghost icon-button" type="button" data-close-factory-order-search aria-label="关闭订单查询">×</button>
         </div>
         <div class="factory-order-search-form">
-          <label class="factory-order-search-input" for="factoryOrderSearchInput"><i class="ri-search-line" aria-hidden="true"></i><input id="factoryOrderSearchInput" class="input" placeholder="输入订单号、手机号或水洗标" autocomplete="off" /></label>
+          <label class="factory-order-search-input" for="factoryOrderSearchInput"><i data-icon="search" aria-hidden="true"></i><input id="factoryOrderSearchInput" class="input" placeholder="订单号、手机号或水洗标" aria-label="订单号、手机号或水洗标" autocomplete="off" /></label>
           <button id="factoryOrderSearchSubmitBtn" type="button">查询</button>
         </div>
         <p id="factoryOrderSearchMessage" class="hint" role="status" aria-live="polite">可查询订单信息、图片和物品当前状态。</p>

@@ -3,16 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f26a1b" />
+    <meta name="theme-color" content="#2563eb" />
     <title>事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="./styles.css?v=131" />
-    <link rel="stylesheet" href="./local-ui.css?v=131" />
-    <link rel="stylesheet" href="./floating-search.css?v=131" />
+    <link rel="stylesheet" href="./styles.css?v=132" />
+    <link rel="stylesheet" href="./local-ui.css?v=132" />
+    <link rel="stylesheet" href="./floating-search.css?v=132" />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script defer src="./app.js?v=131"></script>
-    <script defer src="./local-ui.js?v=131"></script>
+    <script defer src="./app.js?v=132"></script>
+    <script defer src="./local-ui.js?v=132"></script>
   </head>
   <body data-app-mode="admin">
     <header class="topbar">
@@ -20,9 +20,23 @@
         <div class="brand-mark">事</div>
         <div>
           <h1>事事通校园配送系统</h1>
-          <p>后台导入、异常工单、水洗标、取送履约</p>
         </div>
       </div>
+      <form id="quickOrder" class="quick-order hidden" data-auth-only role="search">
+        <button type="submit" aria-label="查订单" data-icon="search"></button>
+        <input id="quickOrderSearch" type="search" placeholder="查订单、手机号、水洗标" aria-label="搜索全部订单" autocomplete="off" />
+        <kbd>/</kbd>
+      </form>
+      <details class="portal hidden" data-auth-only>
+        <summary aria-label="切换端"><i data-icon="grid"></i><span>切换端</span><i data-icon="chevronDown"></i></summary>
+        <nav class="tabs" aria-label="模块切换">
+          <button class="tab active" data-view="admin" type="button">后台</button>
+          <button class="tab" data-view="courier" type="button">配送员</button>
+          <button class="tab" data-view="factory" type="button">工厂端</button>
+          <button class="tab" data-view="student" type="button">学生查询</button>
+          <button class="tab" data-view="schema" type="button">部署说明</button>
+        </nav>
+      </details>
       <div class="session-actions">
         <span id="sessionLabel">未连接</span>
         <button id="signOutBtn" class="ghost hidden" type="button">退出</button>
@@ -34,7 +48,7 @@
         <section id="loginPanel" class="panel">
           <h2>员工登录</h2>
           <p id="connectionStatus" class="connection-status" data-state="checking" role="status" aria-live="polite">
-            正在检查数据库连接…
+            连接中…
           </p>
           <label class="form-label" for="loginEmail">邮箱 / 用户名</label>
           <input id="loginEmail" class="input" placeholder="请输入邮箱或用户名" autocomplete="username" />
@@ -46,101 +60,89 @@
       </aside>
 
       <section class="workspace hidden" data-auth-only>
-        <nav class="tabs" aria-label="模块切换">
-          <button class="tab active" data-view="admin" type="button">后台</button>
-          <button class="tab" data-view="courier" type="button">配送员</button>
-          <button class="tab" data-view="factory" type="button">工厂端</button>
-          <button class="tab" data-view="student" type="button">学生查询</button>
-          <button class="tab" data-view="schema" type="button">部署说明</button>
-        </nav>
-
         <section id="adminView" class="view">
           <div class="panel hero-panel">
-            <h2>后台工作台</h2>
-            <p>先导入订单，再处理异常、维护规则、导出水洗标。后续可以继续扩展财务、人员和任务分配。</p>
+            <h2 id="sectionTitle">工作概览</h2>
+            <time id="overviewDate"></time>
             <div class="toolbar wrap">
               <label class="file-button">
-                导入订单 Excel
+                <i data-icon="upload"></i>导入订单<span class="format-label">Excel</span>
                 <input id="fileInput" type="file" accept=".xlsx" multiple />
               </label>
-              <button class="ghost hidden" type="button" data-new-manual-order>新增抖音团购订单</button>
-              <button id="exportWashLabelsBtn" class="ghost" type="button">导出水洗标清单</button>
-              <button id="refreshAdminBtn" class="ghost" type="button">刷新后台</button>
+              <button class="ghost hidden" type="button" data-new-manual-order><i data-icon="plus"></i>新增抖音订单</button>
+              <button id="exportWashLabelsBtn" class="ghost" type="button"><i data-icon="download"></i>导出水洗标</button>
+              <button id="refreshAdminBtn" class="ghost" type="button" title="刷新后台"><i data-icon="refresh"></i>刷新</button>
             </div>
             <div id="adminManualOrderStatus" aria-live="polite"></div>
             <div id="adminOrderDeleteStatus" aria-live="polite"></div>
           </div>
 
-          <nav class="subtabs" aria-label="后台功能">
-            <button class="subtab active" data-admin-section="overview" type="button">概览</button>
+          <nav class="subtabs" id="adminNavigation" aria-label="后台功能">
+            <div class="nav-header"><span>工作台</span><button type="button" class="ghost local-collapse" aria-label="折叠导航" title="折叠导航" aria-expanded="true" aria-controls="adminNavigation" data-icon="sidebar"></button></div>
+            <button class="subtab active" data-admin-section="overview" type="button">工作概览</button>
+            <span class="local-nav-label">订单与服务</span>
             <button class="subtab" data-admin-section="orders" type="button">订单管理</button>
             <button class="subtab" data-admin-section="exceptions" type="button">异常工单<span id="exceptionTabBadge" class="nav-alert-badge hidden" aria-label="0 个待处理异常">0</span></button>
+            <span class="local-nav-label">生产管理</span>
             <button class="subtab" data-admin-section="batches" type="button">批次管理</button>
             <button class="subtab" data-admin-section="rules" type="button">规则维护</button>
             <button class="subtab" data-admin-section="labels" type="button">水洗标</button>
+            <span class="local-nav-label">财务与设置</span>
             <button class="subtab" data-admin-section="reconciliation" type="button">每日对账</button>
             <button class="subtab" data-admin-section="settings" type="button">系统设置</button>
           </nav>
 
           <section id="adminOverview" class="admin-section stack">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">今日工作</p>
-                <h2>待办驾驶舱</h2>
-              </div>
-              <p>点击数字，直接进入对应的筛选结果。</p>
-            </div>
-            <div class="dashboard-grid" aria-label="待办驾驶舱">
+            <div class="dashboard-grid" aria-label="取送与清洗进度">
               <button class="dashboard-card" type="button" data-dashboard-target="pickup-today">
-                <span>全部未完成取件</span>
-                <strong id="dashPickupToday">0</strong>
-                <small>包含逾期取件和单个水洗标补取</small>
+                <span>待取件</span><i data-icon="basket"></i>
+                <strong id="dashPickupToday">—</strong><small>含逾期和补取任务</small>
               </button>
               <button class="dashboard-card" type="button" data-dashboard-target="pending-in">
-                <span>待入库</span>
-                <strong id="dashPendingIn">0</strong>
-                <small>已取件、等待工厂扫码入库</small>
+                <span>待入库</span><i data-icon="inbound"></i>
+                <strong id="dashPendingIn">—</strong><small>已取件，等待入厂</small>
               </button>
               <button class="dashboard-card" type="button" data-dashboard-target="pending-out">
-                <span>待出库</span>
-                <strong id="dashPendingOut">0</strong>
-                <small>已入厂或清洗中、等待出库</small>
+                <span>待出库</span><i data-icon="washer"></i>
+                <strong id="dashPendingOut">—</strong><small>已入厂或清洗中</small>
               </button>
               <button class="dashboard-card" type="button" data-dashboard-target="pending-return">
-                <span>待送回</span>
-                <strong id="dashPendingReturn">0</strong>
-                <small>已出库、等待配送员送回</small>
-              </button>
-              <button class="dashboard-card alert-card" type="button" data-dashboard-target="exceptions">
-                <span>待处理异常</span>
-                <strong id="dashExceptions">0</strong>
-                <small>异常工单、地址待确认或未找到</small>
-              </button>
-              <button class="dashboard-card alert-card" type="button" data-dashboard-target="overdue">
-                <span>超时订单</span>
-                <strong id="dashOverdue">0</strong>
-                <small>取件、录单、出库、送达超时</small>
+                <span>待送回</span><i data-icon="truck"></i>
+                <strong id="dashPendingReturn">—</strong><small>已出库，等待送回</small>
               </button>
             </div>
-            <section class="overdue-breakdown-panel" aria-labelledby="overdueBreakdownTitle">
-              <div class="section-heading compact-heading">
-                <h3 id="overdueBreakdownTitle">分环节超时提醒</h3>
-              </div>
-              <div class="overdue-breakdown-grid">
-                <button type="button" class="overdue-breakdown-card" data-dashboard-target="overdue-pickup">
-                  <span>下单后 48 小时未取件</span><strong id="dashOverduePickup">0</strong><small>责任人 · 配送员</small>
+            <div class="overview-attention">
+              <div class="overview-alerts">
+                <button class="alert-card" type="button" data-dashboard-target="exceptions">
+                  <i data-icon="alert"></i><span>待处理异常</span><strong id="dashExceptions">—</strong>
+                  <small>工单、地址异常或未找到</small><i data-icon="arrowRight"></i>
                 </button>
-                <button type="button" class="overdue-breakdown-card warning" data-dashboard-target="overdue-record">
-                  <span>取件后 24 小时未录单</span><strong id="dashOverdueRecord">0</strong><small>责任人 · 工厂负责人（胖哥）</small>
-                </button>
-                <button type="button" class="overdue-breakdown-card danger" data-dashboard-target="overdue-outbound">
-                  <span>入厂后 72 小时未出库</span><strong id="dashOverdueOutbound">0</strong><small>责任人 · 工厂负责人（胖哥）</small>
-                </button>
-                <button type="button" class="overdue-breakdown-card warning" data-dashboard-target="overdue-delivery">
-                  <span>出库后 48 小时未送达</span><strong id="dashOverdueDelivery">0</strong><small>责任人 · 配送员</small>
+                <button class="alert-card" type="button" data-dashboard-target="overdue">
+                  <i data-icon="clock"></i><span>超时订单</span><strong id="dashOverdue">—</strong>
+                  <small>按订单去重</small><i data-icon="arrowRight"></i>
                 </button>
               </div>
-            </section>
+              <section class="overdue-breakdown-panel" aria-labelledby="overdueBreakdownTitle">
+                <div class="section-heading compact-heading">
+                  <h3 id="overdueBreakdownTitle">各环节超时</h3>
+                  <p>超时单量 / 责任人</p>
+                </div>
+                <div class="overdue-breakdown-grid">
+                  <button type="button" class="overdue-breakdown-card" data-dashboard-target="overdue-pickup">
+                    <span>未取件</span><time>下单后 48 小时</time><i></i><strong id="dashOverduePickup">—</strong><small>配送员</small>
+                  </button>
+                  <button type="button" class="overdue-breakdown-card" data-dashboard-target="overdue-record">
+                    <span>未录单</span><time>取件后 24 小时</time><i></i><strong id="dashOverdueRecord">—</strong><small>工厂负责人（胖哥）</small>
+                  </button>
+                  <button type="button" class="overdue-breakdown-card" data-dashboard-target="overdue-outbound">
+                    <span>未出库</span><time>入厂后 72 小时</time><i></i><strong id="dashOverdueOutbound">—</strong><small>工厂负责人（胖哥）</small>
+                  </button>
+                  <button type="button" class="overdue-breakdown-card" data-dashboard-target="overdue-delivery">
+                    <span>未送达</span><time>出库后 48 小时</time><i></i><strong id="dashOverdueDelivery">—</strong><small>配送员</small>
+                  </button>
+                </div>
+              </section>
+            </div>
             <div id="adminImportStatus" aria-live="polite"></div>
             <div id="adminRecentOrders"></div>
           </section>

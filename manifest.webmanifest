@@ -3,7 +3,7 @@
   "short_name": "事事通",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#fff8f1",
-  "theme_color": "#f26a1b",
+  "background_color": "#f4f7fb",
+  "theme_color": "#2563eb",
   "icons": []
 }
