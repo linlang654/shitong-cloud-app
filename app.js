@@ -748,6 +748,12 @@ function staffLoginEmail(identifier) {
 }
 
 async function signOut() {
+  if ($("feePanel")) {
+    $("feePanel").hidden = true;
+    $("feePanel").request = null;
+    $("feeList").replaceChildren();
+    $("feeScope").value = "";
+  }
   if (!sb) return;
   await sb.auth.signOut();
   currentUser = null;
@@ -2392,7 +2398,110 @@ async function loadAdminSection(sectionName) {
   return loadAdminOverview();
 }
 
+function feeWarnings(items) {
+  const warnings = [], groups = new Map();
+  for (const item of items || []) {
+    const product = (item.product_name || "").replace(/\s/g, "");
+    const spec = (item.spec || "").replace(/\s/g, "");
+    const key = JSON.stringify([product,spec]);
+    if (!groups.has(key)) groups.set(key, {product,spec,items:[]});
+    groups.get(key).items.push(item);
+  }
+  for (const {product,spec,items:all} of groups.values()) {
+    const name = product + spec;
+    const active = all.filter(i => i.settlement_category_confirmed && i.item_status !== "退洗" &&
+      !/^return/.test(i.wash_decision || "") && !["待取件","待补取","未找到"].includes(i.item_status));
+    const unresolved = i => i.wash_decision !== "supplement_confirmed";
+    const add = (reason, rows) => {
+      if (rows.length) warnings.push({reason, rows});
+    };
+    if (/任选[三3３]件/.test(name)) {
+      if (/不限|无限制|无上限/.test(name) || !/限(?:制|含|选|洗|可选|最多)?[一1１]件(?:羽绒|厚款|大衣|冲锋衣)/.test(name)) continue;
+      const limit = Math.max(1, Math.floor(all.length/3));
+      const thick = active.filter(i => i.settlement_category === "heavy_outerwear");
+      const remaining = thick.filter(unresolved);
+      if (remaining.length > limit) add("厚款超限 · 共 " + thick.length + " 件，限 " + limit + " 件，待核 " + (remaining.length-limit) + " 件", remaining);
+      continue;
+    }
+    if (/任选|混洗|衣鞋混搭/.test(name)) continue;
+    const shoes = /运动鞋|球鞋|板鞋|普通鞋/.test(name) && !/手工|绒面|麂皮|鹿皮|翻毛|靴/.test(name);
+    const thin = /薄款衣物|薄款精洗|薄外套/.test(name);
+    const thickOnly = /轻奢洗护|秋冬精洗/.test(name) && /羽绒服|大衣|冲锋衣/.test(name);
+    const kinds = ["regular_shoe","suede_shoe","short_boot","tall_boot","heavy_outerwear","light_outerwear","pants_skirt","knit_shirt","tshirt","dress_formal","luxury_fur"];
+    const mismatch = active.filter(i => {
+      const k = i.settlement_category;
+      if (!unresolved(i) || !kinds.includes(k)) return false;
+      if (shoes) return k !== "regular_shoe";
+      if (thin) return !["light_outerwear","pants_skirt","knit_shirt","tshirt"].includes(k);
+      if (thickOnly) return k !== "heavy_outerwear";
+      if (/手工精洗/.test(product) && /绒面鞋|麂皮鞋|雪地靴/.test(product)) return !["suede_shoe","short_boot","tall_boot"].includes(k);
+      return false;
+    });
+    add("品类不一致 · " + (shoes ? "普通鞋套餐" : thin ? "薄款套餐" : thickOnly ? "厚款套餐" : "手工精洗"), mismatch);
+  }
+  return warnings;
+}
+
+function feeMarkup(warnings) {
+  return warnings.map(w => `<div class="fee-group"><strong>${escapeHtml(w.reason)}</strong>
+    <small>${escapeHtml([w.rows[0].product_name,w.rows[0].spec].filter(Boolean).join(" · "))}</small>
+    <div class="actions">${w.rows.map(i => `<button type="button" class="ghost small" data-fee-item="${escapeHtml(i.id)}">${escapeHtml(i.barcode)} · ${escapeHtml(settlementCategoryLabel(i.settlement_category,true))} · ${i.wash_decision === "supplement_pending" ? "待补差" : "核对差价"}</button>`).join("")}</div></div>`).join("");
+}
+
+async function loadFeeWarnings() {
+  const panel = $("feePanel");
+  if (!panel || APP_MODE !== "admin" || currentProfile?.role !== "admin" || !currentUser) return;
+  const client = sb, user = currentUser, token = {};
+  panel.request = token;
+  const current = () => panel.request === token && currentUser === user && client === sb;
+  const list = $("feeList"), count = $("feeCount"), scope = $("feeScope");
+  const month = scope.value;
+  panel.hidden = false;
+  count.textContent = "核对中…";
+  list.replaceChildren();
+  $("feeReload").onclick = loadFeeWarnings;
+  scope.onchange = loadFeeWarnings;
+  const results = [];
+  try {
+    for (let start=0; ; start+=300) {
+      let q = client.from("orders").select("id,order_no,order_items(id,barcode,product_name,spec,settlement_category,settlement_category_confirmed,item_status,wash_decision)");
+      if (month) {
+        const [year,m] = month.split("-").map(Number);
+        q = q.gte("order_time",month+"-01T00:00:00+08:00").lt("order_time",new Date(Date.UTC(year,m,1,-8)).toISOString());
+      } else q = q.not("order_status","in","(已送达,已退单,已完结,已取消)");
+      const {data,error} = await q.order("id").range(start,start+299);
+      if (!current()) return;
+      if (error) throw error;
+      for (const o of data) {
+        const warnings = feeWarnings(o.order_items);
+        if (warnings.length) results.push({...o,warnings});
+      }
+      if (data.length < 300) break;
+    }
+    count.textContent = (month || "未送达") + " · " + results.length + " 单";
+    list.innerHTML = results.sort((a,b)=>String(b.order_no).localeCompare(String(a.order_no))).map(o =>
+      `<article><button class="ghost small" type="button" data-detail="${escapeHtml(o.id)}">订单 ${escapeHtml(o.order_no)} ›</button>${feeMarkup(o.warnings)}</article>`
+    ).join("") || "暂无需核对的订单";
+  } catch {
+    if (current()) count.textContent = "加载失败，请展开重试";
+  }
+}
+
+async function reviewFeeItem(id) {
+  if (APP_MODE !== "admin" || currentProfile?.role !== "admin") return;
+  const user = currentUser;
+  const {data,error} = await sb.from("order_items").select("*, orders(customer_name,phone,campus,school)").eq("id",id).maybeSingle();
+  if (!user || currentUser !== user) return;
+  if (error || !data) return alert("读取水洗标失败，请重试");
+  if (data.wash_decision && !["normal","supplement_pending"].includes(data.wash_decision)) {
+    loadFeeWarnings();
+    return alert("处理状态已变更，请重新核对");
+  }
+  openWashAdjustmentDialog(id,{...data,fromFeeReview:true});
+}
+
 async function loadAdminOverview() {
+  void loadFeeWarnings();
   const client = sb;
   const userId = currentUser?.id;
   const { data, error } = await client.from("orders")
@@ -6183,7 +6292,7 @@ async function saveWashAdjustment(itemId) {
     return setMessage("washAdjustmentMessage", "只有尚未取件的物品可以直接退单，请按退洗送回流程处理。", "warn");
   }
   setMessage("washAdjustmentMessage", "正在保存处理结果...", "hint");
-  if (!isReturn) {
+  if (!isReturn && !row?.fromFeeReview) {
     const { categoryKey, details } = settlementValuesFromRow(itemId);
     if (validSettlementCategoryKey(categoryKey) && settlementDetailsAreValid(categoryKey, details.otherName, details.cost)) {
       const settlementResult = await persistSettlementCategory(itemId, categoryKey, details);
@@ -6228,7 +6337,11 @@ async function saveWashAdjustment(itemId) {
   const orderId = row?.order_id;
   activeWashAdjustmentRow = null;
   activeWashAdjustmentSelect = null;
-  await loadLabels({ fresh: true });
+  if (row?.fromFeeReview) {
+    labelReviewRows = [];
+    if (!$("adminOverview")?.classList.contains("hidden")) void loadFeeWarnings();
+    if (!$("adminLabels")?.classList.contains("hidden")) await loadLabels({ fresh: true });
+  } else await loadLabels({ fresh: true });
   if (orderId) await showOrderDetail(orderId);
   setMessage("labelReviewMessage", `${row?.条形编码 || "水洗标"} 已标记为“${definition.label}”。`, "success");
 }
@@ -6656,6 +6769,7 @@ async function showOrderDetail(orderId, { canPaint = () => true, orderResult: sa
       <p class="order-detail-facts"><span data-order-dorm-display>宿舍：${escapeHtml(`${order.school || ""}${orderCampusName(order)}${order.building || ""}`)}</span><span>状态：${escapeHtml(order.order_status || "")}</span><span>金额：${escapeHtml(order.paid_amount ?? "")}</span>${order.source === "douyin" ? "<span>来源：抖音团购</span>" : ""}</p>
       ${order.pay_time || order.order_time ? `<p class="hint order-detail-facts">${order.pay_time ? `<span>付款：${escapeHtml(formatDateTime(order.pay_time, true))}</span>` : ""}${order.order_time ? `<span>下单：${escapeHtml(formatDateTime(order.order_time, true))}</span>` : ""}</p>` : ""}
       <p class="warn${order.exception_note ? "" : " hidden"}" data-order-exception-display>${order.exception_note ? `异常：${escapeHtml(order.exception_note)}` : ""}</p>
+      ${canEditItemStatus ? feeMarkup(feeWarnings(itemResult.data)) : ""}
       <div class="order-detail-items">
       <h3 id="orderItemTableTitle">物品 / 水洗标（${(itemResult.data || []).length}）</h3>
       <p class="hint order-item-scroll-hint">左右滑动查看完整表格。</p>
@@ -11089,6 +11203,8 @@ function bindEvents() {
     if (event.target.closest("[data-clear-label-selection]")) clearLabelSelection();
     if (event.target.closest("[data-apply-label-category]")) applyCategoryToSelectedLabels();
     if (event.target.closest("[data-save-label-selection]")) saveSelectedSettlementCategories();
+    const feeButton = event.target.closest("[data-fee-item]");
+    if (feeButton) return reviewFeeItem(feeButton.dataset.feeItem);
     const washAdjustmentBtn = event.target.closest("[data-wash-adjustment]");
     if (washAdjustmentBtn) openWashAdjustmentDialog(washAdjustmentBtn.dataset.washAdjustment);
     const saveWashAdjustmentBtn = event.target.closest("[data-save-wash-adjustment]");

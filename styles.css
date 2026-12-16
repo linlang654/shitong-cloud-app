@@ -5860,3 +5860,13 @@ code {
     padding-inline: 5px;
   }
 }
+
+#feePanel {background:#fff8ef;color:#944007;border:1px solid #ffd3a4;border-radius:12px;padding:12px 16px}
+#feePanel[hidden]{display:none}
+#feePanel summary {cursor:pointer;font-weight:700}
+#feePanel .actions,.fee-group .actions {display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+#feeList {max-height:50vh;overflow:auto;margin-top:10px}
+#feeList article {padding:10px 0;border-top:1px solid #ffdfbc}
+.fee-group {padding:9px;background:#fff6e7;color:#973800;border-radius:8px;margin-top:6px;overflow-wrap:anywhere}
+.fee-group small {display:block;margin:4px 0;color:#65513e}
+.fee-group button {white-space:normal}
