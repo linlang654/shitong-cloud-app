@@ -4345,6 +4345,7 @@ function renderExceptionTicketCard(ticket) {
   const canConclude = !resolved && (!toFactory || ticket.factory_progress === "replied");
   const canStart = !resolved && !toFactory;
   const moreActions = [
+    ticket.source === "工厂端" && !toFactory ? `<button class="ghost" type="button" data-edit-customer-text="${ticketId}">编辑沟通内容</button>` : "",
     canStart && !ticket.assignee_id ? `<button class="ghost" type="button" data-claim-exception-ticket="${ticketId}">认领工单</button>` : "",
     canStart ? `<button class="ghost" type="button" data-exception-status="${ticketId}" data-status="待客户">标记待客户</button>` : "",
     item.id && order.id && !resolved ? `<button class="ghost" type="button" data-schedule-retry-item="${escapeHtml(item.id)}" data-retry-order="${escapeHtml(order.id)}" data-retry-ticket="${ticketId}">安排补取</button>` : "",
@@ -4565,9 +4566,10 @@ function bindTicketPhotoPicker(inputId, selectionId) {
   const selection = $(selectionId);
   const state = { files: [], selection };
   ticketPhotoSelections.set(input, state);
-  input.addEventListener("change", () => {
-    const picked = [...(input.files || [])];
-    input.value = "";
+  const appendFiles = (event) => {
+    const picker = event?.target || input;
+    const picked = [...(picker.files || [])];
+    picker.value = "";
     if (!picked.length || input.disabled) return;
     const available = TICKET_PHOTO_LIMIT - state.files.length;
     const accepted = picked.slice(0, available);
@@ -4577,7 +4579,12 @@ function bindTicketPhotoPicker(inputId, selectionId) {
       accepted.forEach(prepareSelectedPhoto);
     }
     renderTicketPhotoSelection(input, problem || (accepted.length < picked.length ? "最多保留 " + TICKET_PHOTO_LIMIT + " 张，超出的照片未加入。" : ""));
-  });
+  };
+  input.addEventListener("change", appendFiles);
+  if (inputId === "exceptionTicketFiles" && $("reportCameraFile")?.addEventListener) {
+    $("reportCameraFile").addEventListener("change", appendFiles);
+    $("reportCamera").onclick = () => { if (!input.disabled) $("reportCameraFile").click(); };
+  }
   selection.addEventListener("click", (event) => {
     const button = event.target.closest("[data-remove-ticket-photo]");
     if (!button || input.disabled) return;
@@ -4621,6 +4628,155 @@ function setTicketPhotoPickerBusy(inputId, busy) {
   state?.selection.querySelectorAll("[data-remove-ticket-photo]").forEach((button) => { button.disabled = busy; });
 }
 
+const REPORT_PRESETS = [
+  ["LOGO脱落风险","材质风险","LOGO或印花","risk"],
+  ["涂层脱落风险","材质风险","涂层","risk"],
+  ["填充物结坨","材质风险","填充物已有结坨或分布不均，清洗后可能加重。"],
+  ["污渍尽量清洗","清洗效果","污渍","stain"],
+  ["原有破损","原有破损","物品已有破损，清洗后可能加重。"],
+  ["压胶脱落风险","材质风险","压胶部位","risk"],
+  ["跑绒掉绒","材质风险","已有跑绒或掉绒现象，清洗后可能加重。"],
+  ["老化开裂","材质风险","材质已有老化迹象，清洗后可能开裂、脱皮或加重。"],
+  ["LOGO已脱落","原有破损","LOGO或印花","existing"],
+  ["涂层已脱落","原有破损","涂层","existing"],
+  ["压胶已开胶","原有破损","压胶部位","existing"],
+  ["磨损起球","原有破损","已有磨损或起球，清洗无法恢复原状。"],
+  ["划痕勾丝","原有破损","已有划痕或勾丝，清洗后可能加重。"],
+  ["配饰脱落风险","材质风险","配饰","risk"],
+  ["配饰已脱落","原有破损","配饰","existing"],
+  ["霉斑","清洗效果","霉斑","stain"],
+  ["染色","清洗效果","染色","stain"],
+  ["发黄","清洗效果","发黄","stain"],
+  ["异味","清洗效果","异味","stain"],
+  ["受潮","受潮","收到时物品已受潮，部分污渍及原有问题可能难以准确判断。"],
+  ["其他","其他异常",""],
+];
+const REPORT_POSITIONS = ["前胸","背部","内里","袖口","领口","拉链","口袋","帽子","下摆","全身"];
+const REPORT_SUGGESTIONS = ["正常清洗需告知","建议退洗","需要补差","其他"];
+
+function buildFactoryDescription(selected, positions, extra) {
+  const lines = [];
+  const groups = new Map();
+  for (const [label,,phrase,kind] of selected) {
+    if (!kind) { if (phrase) lines.push(phrase); continue; }
+    if (!groups.has(kind)) {
+      groups.set(kind,[]);
+      lines.push(kind);
+    }
+    groups.get(kind).push(kind === "existing" ? label : phrase);
+  }
+  const clauses = lines.map(line => {
+    const list = groups.get(line)?.join("、");
+    if (line === "risk") return list + "在清洗过程中可能脱落。";
+    if (line === "existing") return list + "，清洗后可能加重。";
+    if (line === "stain") return "物品存在" + list + "，会在保护面料的前提下尽量处理，无法保证完全去除。";
+    return line;
+  });
+  const repeated = "，清洗后可能加重。";
+  const effects = clauses.filter(s=>s.endsWith(repeated));
+  if (effects.length > 1) {
+    const first = clauses.indexOf(effects[0]);
+    for (const other of effects.slice(1)) clauses.splice(clauses.indexOf(other),1);
+    clauses[first] = effects.map(s=>s.slice(0,-repeated.length)).join("，") + repeated;
+  }
+  if (extra) clauses.push(extra);
+  if (!clauses.length) return "";
+  return [positions.length ? "异常位置：" + positions.join("、") : "",
+    ...clauses.map((s,i) => String.fromCodePoint(0x2460+i) + " " + s)].filter(Boolean).join("\n");
+}
+
+function factoryQuickForm() {
+  const options = REPORT_PRESETS.map(([label],i) =>
+    `<button class="ghost" type="button" aria-pressed="false" data-risk="${i}">${label}</button>`);
+  return `<div id="quickRisks"><strong>常用异常 · 可多选</strong>
+    <div class="risk-grid">${options.slice(0,8).join("")}</div>
+    <details><summary>更多异常 · 含已有脱落</summary><div class="risk-grid">${options.slice(8).join("")}</div></details>
+    <details><summary>异常位置 <small id="riskPositionText">选填</small></summary>
+    <div class="risk-grid positions">${REPORT_POSITIONS.map(name => `<button type="button" class="ghost" data-position="${name}" aria-pressed="false">${name}</button>`).join("")}</div></details>
+    <p id="riskPreview" aria-live="polite" hidden></p></div>`;
+}
+
+function factoryReportState() {
+  const root = $("quickRisks");
+  const selected = Array.from(root.querySelectorAll('[data-risk][aria-pressed="true"]'), b=>REPORT_PRESETS[b.dataset.risk]);
+  const positions = Array.from(root.querySelectorAll('[data-position][aria-pressed="true"]'), b=>b.dataset.position);
+  return {selected,positions};
+}
+
+function initFactoryReport() {
+  const root = $("quickRisks");
+  const type = $("exceptionTicketType"), notes = $("exceptionTicketDescription");
+  const suggestion = $("reportSuggestion"), solution = $("exceptionTicketSolution");
+  const update = () => {
+    const {selected,positions} = factoryReportState();
+    if (!type.dataset.manual) type.value = selected[0]?.[1] || "其他异常";
+    $("riskPositionText").textContent = positions.join("、") || "选填";
+    const preview = $("riskPreview");
+    preview.textContent = buildFactoryDescription(selected,positions,"");
+    preview.hidden = !preview.textContent;
+  };
+  type.onchange = () => { type.dataset.manual = "yes"; };
+  root.onclick = event => {
+    const button = event.target.closest("button");
+    if (!button || exceptionTicketBusy) return;
+    const active = button.getAttribute("aria-pressed") !== "true";
+    const preset = REPORT_PRESETS[button.dataset.risk];
+    if (active && preset?.[3]) {
+      for (const other of root.querySelectorAll("[data-risk]")) {
+        if (REPORT_PRESETS[other.dataset.risk][2] === preset[2]) other.setAttribute("aria-pressed","false");
+      }
+    }
+    if (active && button.dataset.position) {
+      for (const other of root.querySelectorAll("[data-position]")) {
+        if ([button.dataset.position,other.dataset.position].includes("全身")) other.setAttribute("aria-pressed","false");
+      }
+    }
+    button.setAttribute("aria-pressed",String(active));
+    update();
+    if (active && preset?.[0] === "其他") notes.focus();
+  };
+  suggestion.onchange = () => {
+    solution.hidden = suggestion.value !== "其他";
+    if (!solution.hidden) solution.focus();
+  };
+  delete type.dataset.manual;
+  root.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed","false"));
+  root.querySelectorAll("details").forEach(d=>d.open=false);
+  suggestion.value = "";
+  solution.hidden = true;
+  update();
+}
+
+function factoryCustomerText(ticket) {
+  const desc = String(ticket.description || "").trim();
+  const intro = "同学您好，您的物品在清洗前检查时发现以下情况：";
+  const evidence = exceptionEvidencePaths(ticket).length ? "以上情况已拍照留存，" : "";
+  const question = ticket.proposed_solution === "建议退洗" ? "工厂建议退洗，麻烦确认一下是否同意退洗，谢谢！"
+    : ticket.proposed_solution === "需要补差" ? "该物品需要补差，麻烦确认补差后是否继续清洗，谢谢！"
+    : "麻烦确认一下是否同意清洗，谢谢！";
+  return [intro,desc || ticket.ticket_type,evidence+question].join("\n\n");
+}
+
+function editCustomerText(button) {
+  const ticket = currentExceptionTickets.find(t => t.id === button.dataset.editCustomerText);
+  if (!ticket) return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "exception-ticket-dialog";
+  dialog.innerHTML = '<div class="exception-ticket-form"><h2>编辑沟通内容</h2><textarea class="input" rows="10" aria-label="沟通内容"></textarea><div class="actions"><button type="button">复制</button><button class="ghost" type="button">关闭</button></div><span role="status"></span></div>';
+  const area = dialog.querySelector("textarea");
+  area.value = factoryCustomerText(ticket);
+  const [copy,close] = dialog.querySelectorAll("button");
+  copy.onclick = async () => {
+    if (!area.value.trim()) return;
+    try { await copyText(area.value); dialog.close(); }
+    catch { area.select(); dialog.querySelector("span").textContent = "请手动复制选中的文字"; }
+  };
+  close.onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function ensureExceptionTicketDialog() {
   if ($("exceptionTicketDialog")) return $("exceptionTicketDialog");
   document.body.insertAdjacentHTML("beforeend", `
@@ -4636,8 +4792,12 @@ function ensureExceptionTicketDialog() {
           <label class="field-group"><span>优先级</span><select id="exceptionTicketPriority" class="input"><option value="普通">普通</option><option value="紧急">紧急</option></select></label>
         </div>
         <label id="exceptionTicketRetryDateField" class="field-group hidden"><span>补取日期</span><input id="exceptionTicketRetryDate" class="input" type="date" /><small>选中的水洗标会单独进入补取路线，订单内其他物品不受影响。</small></label>
-        <label class="field-group"><span>问题说明</span><textarea id="exceptionTicketDescription" class="input" rows="3" maxlength="4000" placeholder="说明需要核查或处理的问题"></textarea></label>
-        <label class="field-group"><span>建议处理方案</span><input id="exceptionTicketSolution" class="input" maxlength="1000" placeholder="例如：核查少件原因 / 返洗后反馈结果" /></label>
+        ${APP_MODE === "factory" ? factoryQuickForm() : ""}
+        <label class="field-group"><span>${APP_MODE === "factory" ? "补充说明（选填）" : "问题说明"}</span><textarea id="exceptionTicketDescription" class="input" rows="3" maxlength="4000" placeholder="说明需要核查或处理的问题"></textarea></label>
+        ${APP_MODE === "factory" ? `<label class="field-group"><span>处理建议</span>
+          <select class="input" id="reportSuggestion"><option value="">请客服核对</option>${REPORT_SUGGESTIONS.map(s=>`<option>${s}</option>`).join("")}</select>
+          <input class="input" id="exceptionTicketSolution" maxlength="1000" hidden placeholder="填写其他建议"></label>` : `<label class="field-group"><span>建议处理方案</span><input id="exceptionTicketSolution" class="input" maxlength="1000" placeholder="例如：核查少件原因 / 返洗后反馈结果" /></label>`}
+        ${APP_MODE === "factory" ? '<button class="ghost" type="button" id="reportCamera">＋ 拍照</button><input id="reportCameraFile" type="file" accept="image/*" capture="environment" hidden>' : ""}
         <label class="field-group"><span>拍照或选择异常照片</span><input id="exceptionTicketFiles" class="input" type="file" accept="image/*" multiple aria-describedby="exceptionTicketPhotoHint" /></label>
         <p id="exceptionTicketPhotoHint" class="hint">可以逐张拍照追加，或从相册多选。原图每张最多 100MB。</p>
         <div id="exceptionTicketPhotoSelection" class="ticket-photo-selection"><p class="hint" data-ticket-photo-count role="status"></p><ul></ul></div>
@@ -4645,6 +4805,21 @@ function ensureExceptionTicketDialog() {
         <div class="actions"><button type="button" data-submit-exception-ticket>提交工单</button><button class="ghost" type="button" data-close-exception-ticket>取消</button></div>
       </form>
     </dialog>`);
+  if (APP_MODE === "factory") {
+    const files = $("exceptionTicketFiles");
+    const controls = document.createElement("div");
+    controls.className = "risk-grid";
+    const album = document.createElement("button");
+    album.type = "button";
+    album.className = "ghost";
+    album.textContent = "＋ 从相册选择";
+    album.onclick = () => files.click();
+    $("reportCamera").before(controls);
+    controls.append($("reportCamera"),album);
+    files.closest("label").hidden = true;
+    $("exceptionTicketDescription").placeholder = "还有其他情况可在这里补充";
+    $("exceptionTicketRouteHint").hidden = true;
+  }
   bindTicketPhotoPicker("exceptionTicketFiles", "exceptionTicketPhotoSelection");
   $("exceptionTicketDialog").addEventListener("close", () => {
     if (!$("exceptionTicketDialog").open) resetTicketPhotos("exceptionTicketFiles");
@@ -4686,11 +4861,13 @@ function openExceptionTicketDialog(item = null, context = null) {
   $("exceptionTicketPriority").value = "普通";
   $("exceptionTicketDescription").value = "";
   $("exceptionTicketSolution").value = "";
+  if (APP_MODE === "factory" && $("quickRisks")?.querySelectorAll) initFactoryReport();
   resetTicketPhotos("exceptionTicketFiles");
   setMessage("exceptionTicketMessage", requireSelection ? "这个订单有多件物品，请先选中本次异常对应的水洗标。"
     : selectedItem?.barcode ? `水洗标 ${displayWashLabelBarcode(selectedItem.barcode)}` : "输入水洗标后提交", "hint");
   dialog.showModal();
-  requestAnimationFrame(() => (requireSelection ? itemSelect : selectedItem?.barcode ? $("exceptionTicketDescription") : $("exceptionTicketBarcode"))?.focus());
+  dialog.scrollTop = 0;
+  requestAnimationFrame(() => (requireSelection ? itemSelect : selectedItem?.barcode ? (APP_MODE === "factory" ? $("quickRisks")?.querySelector("button") : $("exceptionTicketDescription")) : $("exceptionTicketBarcode"))?.focus({preventScroll:true}));
 }
 
 function syncExceptionTicketItemSelection(event) {
@@ -4809,13 +4986,22 @@ async function submitExceptionTicket() {
   if (candidateItems.length > 1 && !selected) return setMessage("exceptionTicketMessage", "请先选择本次异常对应的水洗标。", "warn");
   const itemId = selected?.id || text($("exceptionTicketItemId")?.value);
   const barcode = text(selected?.barcode || $("exceptionTicketBarcode")?.value);
-  const description = text($("exceptionTicketDescription")?.value);
+  const extra = text($("exceptionTicketDescription")?.value);
+  const quick = APP_MODE === "factory" && $("quickRisks")?.querySelectorAll ? factoryReportState() : null;
+  const description = quick ? buildFactoryDescription(quick.selected,quick.positions,extra) : extra;
+  const suggested = quick ? $("reportSuggestion").value : "";
+  const solution = quick && suggested !== "其他" ? suggested : text($("exceptionTicketSolution")?.value);
+  if (quick && quick.selected.some(([label])=>label === "其他") && !extra) return setMessage("exceptionTicketMessage","请补充其他异常内容","warn");
+  if (suggested === "其他" && !solution) return setMessage("exceptionTicketMessage","请填写其他建议","warn");
+  if (description.length > 4000) return setMessage("exceptionTicketMessage","说明过长，请精简后提交","warn");
   if (!barcode) return setMessage("exceptionTicketMessage", "请先输入水洗标", "warn");
-  if (!description) return setMessage("exceptionTicketMessage", "请填写问题说明", "warn");
+  if (!description) return setMessage("exceptionTicketMessage", quick ? "请选择异常或填写补充说明" : "请填写问题说明", "warn");
   const files = selectedTicketPhotos("exceptionTicketFiles");
   const photoProblem = ticketPhotoProblem(files);
   if (photoProblem) return setMessage("exceptionTicketMessage", photoProblem, "warn");
+  const ticketType = text($("exceptionTicketType")?.value) || "其他异常";
   exceptionTicketBusy = true;
+  if (quick) $("exceptionTicketDialog").querySelector("form").inert = true;
   setTicketPhotoPickerBusy("exceptionTicketFiles", true);
   if (itemSelect) itemSelect.disabled = true;
   document.querySelector("[data-submit-exception-ticket]")?.setAttribute("disabled", "disabled");
@@ -4832,7 +5018,6 @@ async function submitExceptionTicket() {
       || (submissionContext?.orderId && submissionContext.orderId !== item.order_id)) {
       throw new Error("所选物品和水洗标已变更，请重新查单后上报。");
     }
-    const ticketType = text($("exceptionTicketType")?.value) || "其他异常";
     const createsRetry = exceptionTicketContext?.type === "courier-pickup" && ticketType === "漏取/补取";
     if (createsRetry && !retryPickupSchemaAvailable) throw new Error(retryPickupMigrationMessage());
     if (!toFactory) {
@@ -4869,7 +5054,7 @@ async function submitExceptionTicket() {
       barcode: pendingWashLabelPrefix(item.barcode) ? "" : item.barcode,
       ticket_type: ticketType,
       description,
-      proposed_solution: text($("exceptionTicketSolution")?.value),
+      proposed_solution: solution,
       evidence_paths: evidencePaths,
       priority: text($("exceptionTicketPriority")?.value) === "紧急" ? "紧急" : "普通",
       status: "待客服",
@@ -4930,6 +5115,7 @@ async function submitExceptionTicket() {
     if (isCurrent()) setMessage("exceptionTicketMessage", ["PGRST202", "42703", "42883"].includes(error?.code) ? "当前业务库尚未启用工厂工单更新，请先完成本次数据库更新。" : error?.message || "异常工单提交失败", "warn");
   } finally {
     exceptionTicketBusy = false;
+    if (quick) $("exceptionTicketDialog").querySelector("form").inert = false;
     setTicketPhotoPickerBusy("exceptionTicketFiles", false);
     if (itemSelect) itemSelect.disabled = false;
     document.querySelector("[data-submit-exception-ticket]")?.removeAttribute("disabled");
@@ -5109,7 +5295,7 @@ async function copyExceptionCustomerMessage(button) {
     .replace(/^有/, "")
     .trim();
   const confirmation = "麻烦确认一下是否同意清洗，谢谢！";
-  const content = ticket.ticket_type === "原有破损"
+  const content = ticket.source === "工厂端" ? factoryCustomerText(ticket) : ticket.ticket_type === "原有破损"
     ? `${greeting}你的物品${riskDescription ? `有${riskDescription}的情况，清洗后${riskDescription}可能会加重，` : "有原有破损，清洗后可能会加重，"}${confirmation}`
     : `${greeting}你的物品${originalDescription ? `有${originalDescription}的情况，` : `出现${ticket.ticket_type}的情况，`}${confirmation}`;
   const feedback = button.parentElement.querySelector("[data-exception-copy-status]");
@@ -11217,6 +11403,8 @@ function bindEvents() {
     if (editExceptionHandlingBtn) openExceptionHandlingDialog(editExceptionHandlingBtn.dataset.editExceptionHandling);
     const claimExceptionBtn = event.target.closest("[data-claim-exception-ticket]");
     if (claimExceptionBtn) claimExceptionTicket(claimExceptionBtn.dataset.claimExceptionTicket);
+    const editTextBtn = event.target.closest("[data-edit-customer-text]");
+    if (editTextBtn) editCustomerText(editTextBtn);
     const copyExceptionBtn = event.target.closest("[data-copy-exception-message]");
     if (copyExceptionBtn) copyExceptionCustomerMessage(copyExceptionBtn);
     const copyExceptionPhotos = event.target.closest("[data-copy-exception-photos]");
