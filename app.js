@@ -9487,8 +9487,58 @@ function renderFactoryScanQueue() {
   updateFactoryScanModeUi();
 }
 
+function factoryBarcodeText(raw) {
+  const original = String(raw ?? "").trim();
+  // Only normalise scanner formatting on numeric labels. Never guess missing digits.
+  const digits = original.replace(/[０-９]/g, c => String(c.charCodeAt(0) - 0xff10))
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, "");
+  return /^\d+$/.test(digits) ? digits : original;
+}
+
+async function lookupFactoryItem(client, userId, barcode, columns = "*") {
+  const login = "登录已失效，请重新登录工厂端";
+  const network = "查询失败，请检查网络后重试";
+  const fail = message => ({ data: null, error: { message } });
+  const sameUser = () => !!userId && sb === client && currentUser?.id === userId;
+  if (!sameUser()) return fail(login);
+  try {
+    let result;
+    try {
+      result = await client.from("order_items").select(columns).eq("barcode", barcode).maybeSingle();
+    } catch {
+      result = { error: { message: network } };
+    }
+    if (!sameUser()) return fail(login);
+    if (!result.error && result.data?.barcode === barcode) return result;
+    const session = await client.auth.getSession();
+    if (session.error || session.data?.session?.user?.id !== userId || !sameUser()) return fail(login);
+    if (result.status === 401 || result.error?.code === "PGRST301") {
+      const refreshed = await client.auth.refreshSession();
+      if (refreshed.error || refreshed.data?.session?.user?.id !== userId || !sameUser()) return fail(login);
+    }
+    // Separate request URL avoids replaying a cached empty result. Keep RLS and exact matching.
+    const retry = client.from("order_items").select(columns);
+    const { data, error, status } = await (/^\d+$/.test(barcode)
+      ? retry.in("barcode", [barcode]) : retry.eq("barcode", barcode)).limit(2);
+    if (!sameUser() || status === 401) return fail(login);
+    if (status === 403 || error?.code === "42501") return fail("当前账号没有水洗标查询权限，请联系管理员");
+    if (error || !Array.isArray(data)) return fail(network);
+    if (data.length > 1 || (data.length && data[0].barcode !== barcode)) {
+      return fail("水洗标记录不唯一或不匹配，请后台核对");
+    }
+    if (data.length) return { data: data[0], error: null };
+    const profile = await client.from("profiles").select("role").eq("id", userId).maybeSingle();
+    if (!sameUser() || profile.status === 401) return fail(login);
+    if (profile.error) return fail(network);
+    if (!ROLE_ACCESS.factory.includes(profile.data?.role)) return fail("无法验证工厂权限，请重新登录");
+    return fail("复查仍未查到，请核对水洗标号码或联系后台");
+  } catch {
+    return fail(network);
+  }
+}
+
 async function queueFactoryBarcode(value, source = "扫码") {
-  const barcode = text(value);
+  const barcode = factoryBarcodeText(value);
   if (!factoryScanMode) return factoryScanFailure(barcode, "请先选择批量入库或批量出库模式");
   if (!barcode) return factoryScanFailure("", "没有识别到水洗标");
   if (pendingWashLabelPrefix(barcode)) return factoryScanFailure("", "请先由后台生成正式水洗标。");
@@ -9504,26 +9554,42 @@ async function queueFactoryBarcode(value, source = "扫码") {
   setFactoryScanFeedback(`正在核对 ${barcode} 的洗护状态…`, "processing");
   const client = sb;
   const userId = currentUser?.id;
-  const [{ data: item, error }] = await Promise.all([
-    client.from("order_items").select("*").eq("barcode", barcode).maybeSingle(),
-    detectSettlementSchemaAvailability(), loadSettlementCatalog(),
-  ]);
-  if (client !== sb || currentUser?.id !== userId) return false;
-  if (error || !item) {
-    const failedIndex = factoryScanQueue.indexOf(entry);
-    if (failedIndex >= 0) factoryScanQueue.splice(failedIndex, 1);
-    factoryProcessedBarcodes.delete(barcode);
-    renderFactoryScanQueue();
-    return factoryScanFailure(barcode, error?.message || "没有找到这个水洗标");
+  let item, error;
+  try {
+    [{ data: item, error }] = await Promise.all([
+      lookupFactoryItem(client, userId, barcode),
+      detectSettlementSchemaAvailability(), loadSettlementCatalog(),
+    ]);
+  } catch {
+    error = { message: "读取品类失败，请重试" };
   }
   if (!factoryScanQueue.includes(entry)) return false;
-  const returnLabel = factoryWashReturnLabel(item);
-  const returnCheck = factoryReturnScanCheck(factoryScanMode, item);
-  if (returnCheck) {
+  const discard = () => {
     factoryScanQueue.splice(factoryScanQueue.indexOf(entry), 1);
     factoryProcessedBarcodes.delete(barcode);
     renderFactoryScanQueue();
+  };
+  if (client !== sb || currentUser?.id !== userId) {
+    discard();
+    return false;
+  }
+  if (error || !item) {
+    discard();
+    const input = $("barcodeInput");
+    if (input && !input.value && factoryLastSeenBarcode === barcode) input.value = barcode;
+    if (input && !input.value && source === "手动输入") input.value = barcode;
+    return factoryScanFailure(barcode, error?.message || "查询失败，请重试");
+  }
+  const returnLabel = factoryWashReturnLabel(item);
+  const returnCheck = factoryReturnScanCheck(factoryScanMode, item);
+  if (returnCheck) {
+    discard();
     return rejectFactoryReturnScan(item, barcode, returnCheck);
+  }
+  const check = factoryScanStatusCheck(factoryScanMode, item.item_status, item.wash_decision);
+  if (!check.allowed) {
+    discard();
+    return factoryScanFailure(barcode, check.message);
   }
   const settlement = resolvedSettlementCategory(item);
   const storedDefinition = settlementCategoryDefinition(settlement.storedKey);
@@ -10097,7 +10163,7 @@ function rearCameraConstraints() {
 }
 
 async function acceptScannedBarcode(rawValue, source = "摄像头") {
-  const value = text(rawValue);
+  const value = factoryBarcodeText(rawValue);
   if (!value) return;
   if (factoryScanBusy) return;
   const now = Date.now();
@@ -10314,7 +10380,7 @@ async function factoryScan(scanType, suppliedBarcode = "", options = {}) {
     alert("请先登录工厂账号");
     return false;
   }
-  const barcode = text(suppliedBarcode || $("barcodeInput")?.value);
+  const barcode = factoryBarcodeText(suppliedBarcode || $("barcodeInput")?.value);
   if (!barcode) return factoryScanFailure("", "请先扫码或输入水洗标");
   if (pendingWashLabelPrefix(barcode)) return factoryScanFailure("", "请先由后台生成正式水洗标。");
   if (!["factory_in", "factory_out"].includes(scanType)) return factoryScanFailure(barcode, "请先选择入库或出库模式");
@@ -10326,9 +10392,9 @@ async function factoryScan(scanType, suppliedBarcode = "", options = {}) {
 
   let rollbackAction = null;
   try {
-    const { data: item, error } = await sb.from("order_items").select("*, orders(*)").eq("barcode", barcode).maybeSingle();
+    const { data: item, error } = await lookupFactoryItem(sb, currentUser.id, barcode, "*, orders(*)");
     if (error) throw new Error(error.message);
-    if (!item) throw new Error("没有找到这个水洗标");
+    if (options.entry?.itemId && options.entry.itemId !== item.id) throw new Error("水洗标关联物品已变更，请重新扫码");
     const returningWithoutWash = factoryWashReturnLabel(item) === "退洗";
     const blockReturn = (currentItem, check) => {
       options.onReturnBlocked?.();
@@ -10452,7 +10518,7 @@ async function factoryScan(scanType, suppliedBarcode = "", options = {}) {
 }
 
 async function processManualFactoryScan() {
-  const barcode = text($("barcodeInput")?.value);
+  const barcode = factoryBarcodeText($("barcodeInput")?.value);
   await queueFactoryBarcode(barcode, "手动输入");
 }
 
