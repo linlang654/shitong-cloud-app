@@ -753,6 +753,8 @@ async function signOut() {
     $("feePanel").request = null;
     $("feeList").replaceChildren();
     $("feeScope").value = "";
+    $("feeSearch").value = $("feeReason").value = "";
+    $("feeSearch").oninput = $("feeReason").onchange = null;
   }
   if (!sb) return;
   await sb.auth.signOut();
@@ -2384,6 +2386,7 @@ async function loadAdmin() {
 async function loadAdminSection(sectionName) {
   if (sectionName === "orders") return loadOrderManagement();
   if (sectionName === "exceptions") return loadExceptions();
+  if (sectionName === "fees") return loadFeeWarnings();
   if (sectionName === "batches") return loadBatches();
   if (sectionName === "rules") {
     const client = sb;
@@ -2461,6 +2464,12 @@ async function loadFeeWarnings() {
   list.replaceChildren();
   $("feeReload").onclick = loadFeeWarnings;
   scope.onchange = loadFeeWarnings;
+  const search = $("feeSearch"), reason = $("feeReason");
+  search.oninput = reason.onchange = null;
+  $("feeCurrent").onclick = () => {
+    scope.value = search.value = reason.value = "";
+    return loadFeeWarnings();
+  };
   const results = [];
   try {
     for (let start=0; ; start+=300) {
@@ -2478,12 +2487,25 @@ async function loadFeeWarnings() {
       }
       if (data.length < 300) break;
     }
-    count.textContent = (month || "未送达") + " · " + results.length + " 单";
-    list.innerHTML = results.sort((a,b)=>String(b.order_no).localeCompare(String(a.order_no))).map(o =>
-      `<article><button class="ghost small" type="button" data-detail="${escapeHtml(o.id)}">订单 ${escapeHtml(o.order_no)} ›</button>${feeMarkup(o.warnings)}</article>`
-    ).join("") || "暂无需核对的订单";
+    results.sort((a,b)=>String(b.order_no).localeCompare(String(a.order_no)));
+    const draw = () => {
+      if (!current()) return;
+      const keyword = search.value.trim();
+      const rows = [];
+      for (const order of results) {
+        const warnings = order.warnings.filter(w => w.reason.startsWith(reason.value));
+        if (!warnings.length) continue;
+        if (keyword && !String(order.order_no).includes(keyword) &&
+            !warnings.some(w => w.rows.some(i => String(i.barcode).includes(keyword)))) continue;
+        rows.push(`<article><button class="ghost small" type="button" data-detail="${escapeHtml(order.id)}">订单 ${escapeHtml(order.order_no)} ›</button>${feeMarkup(warnings)}</article>`);
+      }
+      count.textContent = (month || "未送达") + " · " + rows.length + " 单";
+      list.innerHTML = rows.join("") || (results.length ? "没有符合筛选条件的订单" : "暂无需核对的订单");
+    };
+    search.oninput = reason.onchange = draw;
+    draw();
   } catch {
-    if (current()) count.textContent = "加载失败，请展开重试";
+    if (current()) count.textContent = "加载失败，请点击刷新";
   }
 }
 
@@ -2501,7 +2523,6 @@ async function reviewFeeItem(id) {
 }
 
 async function loadAdminOverview() {
-  void loadFeeWarnings();
   const client = sb;
   const userId = currentUser?.id;
   const { data, error } = await client.from("orders")
@@ -6339,7 +6360,7 @@ async function saveWashAdjustment(itemId) {
   activeWashAdjustmentSelect = null;
   if (row?.fromFeeReview) {
     labelReviewRows = [];
-    if (!$("adminOverview")?.classList.contains("hidden")) void loadFeeWarnings();
+    if (!$("adminFees")?.classList.contains("hidden")) void loadFeeWarnings();
     if (!$("adminLabels")?.classList.contains("hidden")) await loadLabels({ fresh: true });
   } else await loadLabels({ fresh: true });
   if (orderId) await showOrderDetail(orderId);

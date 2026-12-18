@@ -5861,12 +5861,21 @@ code {
   }
 }
 
-#feePanel {background:#fff8ef;color:#944007;border:1px solid #ffd3a4;border-radius:12px;padding:12px 16px}
 #feePanel[hidden]{display:none}
-#feePanel summary {cursor:pointer;font-weight:700}
-#feePanel .actions,.fee-group .actions {display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-#feeList {max-height:50vh;overflow:auto;margin-top:10px}
-#feeList article {padding:10px 0;border-top:1px solid #ffdfbc}
+#feeCount {color:#ac480b;font-size:14px}
+.fee-tools {display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}
+.fee-tools label {display:flex;align-items:center;gap:8px;white-space:nowrap}
+.fee-tools .input {width:auto;min-width:0}
+#feeSearch {flex:1 1 200px}
+#feeList article {border-top:1px solid #dde6f1;padding:14px 0;display:grid;grid-template-columns:minmax(175px,auto) minmax(0,1fr);align-items:start;gap:8px 18px}
+#feeList .fee-group {grid-column:2;margin:0;background:#f6f9fe;color:#95420d}
+.fee-group .actions {display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+@media(max-width:760px){
+  #feeList article {display:flex;flex-direction:column}
+  #feeList .fee-group {width:100%}
+  .fee-tools label {width:100%}
+  .fee-tools label input {flex:1}
+}
 .fee-group {padding:9px;background:#fff6e7;color:#973800;border-radius:8px;margin-top:6px;overflow-wrap:anywhere}
 .fee-group small {display:block;margin:4px 0;color:#65513e}
 .fee-group button {white-space:normal}

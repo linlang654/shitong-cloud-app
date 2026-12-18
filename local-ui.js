@@ -4,6 +4,7 @@
     grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
     overview: "M3 3h7v10H3z M14 3h7v6h-7z M3 17h7v4H3z M14 13h7v8h-7z",
     orders: "M5 3h14v19l-3.5-2-3.5 2-3.5-2L5 22z M9 8h6 M9 12h6 M9 16h3",
+    fees: "M5 3h14v18l-3-2-4 2-4-2-3 2z M9 7l3 3 3-3 M9 11h6 M9 14h6 M12 10v7",
     exceptions: "M9 3h6v4H9z M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3 M12 11v3 M12 17h.01",
     batches: "m2 7 10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
     rules: "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10 M7 4h4v4H7z M13 10h4v4h-4z M7 16h4v4H7z",

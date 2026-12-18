@@ -6,13 +6,13 @@
     <meta name="theme-color" content="#2563eb" />
     <title>事事通校园配送系统</title>
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="./styles.css?v=134" />
-    <link rel="stylesheet" href="./local-ui.css?v=134" />
-    <link rel="stylesheet" href="./floating-search.css?v=134" />
+    <link rel="stylesheet" href="./styles.css?v=135" />
+    <link rel="stylesheet" href="./local-ui.css?v=135" />
+    <link rel="stylesheet" href="./floating-search.css?v=135" />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script defer src="./app.js?v=134"></script>
-    <script defer src="./local-ui.js?v=134"></script>
+    <script defer src="./app.js?v=135"></script>
+    <script defer src="./local-ui.js?v=135"></script>
   </head>
   <body data-app-mode="admin">
     <header class="topbar">
@@ -83,6 +83,7 @@
             <span class="local-nav-label">订单与服务</span>
             <button class="subtab" data-admin-section="orders" type="button">订单管理</button>
             <button class="subtab" data-admin-section="exceptions" type="button">异常工单<span id="exceptionTabBadge" class="nav-alert-badge hidden" aria-label="0 个待处理异常">0</span></button>
+            <button class="subtab" data-admin-section="fees" type="button">补差提醒</button>
             <span class="local-nav-label">生产管理</span>
             <button class="subtab" data-admin-section="batches" type="button">批次管理</button>
             <button class="subtab" data-admin-section="rules" type="button">规则维护</button>
@@ -111,12 +112,6 @@
                 <strong id="dashPendingReturn">—</strong><small>已出库，等待送回</small>
               </button>
             </div>
-            <details hidden id="feePanel">
-              <summary>补差提醒　<span id="feeCount" aria-live="polite"></span></summary>
-              <div class="actions"><label>按下单月查历史 <input type="month" id="feeScope"></label>
-                <button class="ghost small" type="button" id="feeReload">刷新</button></div>
-              <div id="feeList"></div>
-            </details>
             <div class="overview-attention">
               <div class="overview-alerts">
                 <button class="alert-card" type="button" data-dashboard-target="exceptions">
@@ -154,6 +149,21 @@
           </section>
           <section id="adminOrders" class="admin-section stack hidden"></section>
           <section id="adminExceptions" class="admin-section stack hidden"></section>
+          <section id="adminFees" class="admin-section stack hidden">
+            <div id="feePanel" class="panel" hidden>
+              <div class="section-heading"><h2>补差提醒</h2><strong id="feeCount" aria-live="polite"></strong></div>
+              <div class="fee-tools">
+                <input type="search" class="input" id="feeSearch" placeholder="搜索订单号、水洗标" aria-label="搜索订单号、水洗标">
+                <select class="input" id="feeReason" aria-label="提醒原因">
+                  <option value="">全部原因</option><option>品类不一致</option><option>厚款超限</option>
+                </select>
+                <label>下单月份 <input class="input" type="month" id="feeScope"></label>
+                <button type="button" class="ghost" id="feeCurrent">当前未送达</button>
+                <button type="button" id="feeReload">刷新</button>
+              </div>
+              <div id="feeList"></div>
+            </div>
+          </section>
           <section id="adminBatches" class="admin-section stack hidden"></section>
           <section id="adminRules" class="admin-section stack hidden"></section>
           <section id="adminLabels" class="admin-section stack hidden"></section>
