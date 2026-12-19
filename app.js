@@ -4749,7 +4749,9 @@ function initFactoryReport() {
 
 function factoryCustomerText(ticket) {
   const desc = String(ticket.description || "").trim();
-  const intro = "同学您好，您的物品在清洗前检查时发现以下情况：";
+  const rawName = String(relationOne(ticket.orders).customer_name || "").trim();
+  const name = /^[+\d\s*-]+$/.test(rawName) ? "" : rawName.replace(/同学$/, "").trim();
+  const intro = name + "同学您好，您的物品在清洗前检查时发现以下情况：";
   const evidence = exceptionEvidencePaths(ticket).length ? "以上情况已拍照留存，" : "";
   const question = ticket.proposed_solution === "建议退洗" ? "工厂建议退洗，麻烦确认一下是否同意退洗，谢谢！"
     : ticket.proposed_solution === "需要补差" ? "该物品需要补差，麻烦确认补差后是否继续清洗，谢谢！"
