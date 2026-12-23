@@ -4631,60 +4631,100 @@ function setTicketPhotoPickerBusy(inputId, busy) {
 const REPORT_PRESETS = [
   ["LOGO脱落风险","材质风险","LOGO或印花","risk"],
   ["涂层脱落风险","材质风险","涂层","risk"],
-  ["填充物结坨","材质风险","填充物已有结坨或分布不均，清洗后可能加重。"],
+  ["填充物结坨","材质风险","填充物已有结坨或分布不均","filling"],
   ["污渍尽量清洗","清洗效果","污渍","stain"],
-  ["原有破损","原有破损","物品已有破损，清洗后可能加重。"],
+  ["原有破损","原有破损","物品已有破损","damage"],
   ["压胶脱落风险","材质风险","压胶部位","risk"],
-  ["跑绒掉绒","材质风险","已有跑绒或掉绒现象，清洗后可能加重。"],
-  ["老化开裂","材质风险","材质已有老化迹象，清洗后可能开裂、脱皮或加重。"],
+  ["跑绒掉绒","材质风险","已有跑绒或掉绒现象","filling"],
+  ["老化开裂","材质风险","材质已有老化迹象，我们会轻柔清洗，但老化部位遇水后仍可能开裂或脱皮。"],
   ["LOGO已脱落","原有破损","LOGO或印花","existing"],
   ["涂层已脱落","原有破损","涂层","existing"],
   ["压胶已开胶","原有破损","压胶部位","existing"],
-  ["磨损起球","原有破损","已有磨损或起球，清洗无法恢复原状。"],
-  ["划痕勾丝","原有破损","已有划痕或勾丝，清洗后可能加重。"],
+  ["磨损起球","原有破损","面料已有磨损或起球，我们会尽量减少摩擦，但磨损的纤维很难通过清洗恢复原状。"],
+  ["划痕勾丝","原有破损","已有划痕或勾丝","damage"],
   ["配饰脱落风险","材质风险","配饰","risk"],
   ["配饰已脱落","原有破损","配饰","existing"],
   ["霉斑","清洗效果","霉斑","stain"],
   ["染色","清洗效果","染色","stain"],
   ["发黄","清洗效果","发黄","stain"],
   ["异味","清洗效果","异味","stain"],
-  ["受潮","受潮","收到时物品已受潮，部分污渍及原有问题可能难以准确判断。"],
+  ["受潮","受潮","物品收到时已受潮，我们会仔细检查，部分原有痕迹可能要等干燥后才能看清。"],
   ["其他","其他异常",""],
 ];
 const REPORT_POSITIONS = ["前胸","背部","内里","袖口","领口","拉链","口袋","帽子","下摆","全身"];
 const REPORT_SUGGESTIONS = ["正常清洗需告知","建议退洗","需要补差","其他"];
 
+function reportCareText(kind, parts) {
+  const list = parts.join("、");
+  if (kind === "risk") {
+    if (list === "LOGO或印花") return "LOGO或印花会进行保护性清洗，但因工艺及磨损程度不同，仍无法完全避免脱落风险。";
+    if (list === "压胶部位") return "压胶部位会尽量减少揉搓，但胶层遇水后仍可能松动、开胶。";
+    if (list === "配饰") return "清洗时会注意保护配饰，但受固定方式和牢固程度影响，仍有松动或脱落的可能。";
+    return "我们会尽量减少" + list + "受到的摩擦，但因工艺和磨损程度不同，清洗时仍可能脱落。";
+  }
+  if (kind === "existing") return list + "。我们会尽量减少这些部位的摩擦，但受损处遇水后仍可能进一步松脱。";
+  if (kind === "stain") {
+    if (list === "污渍") return "我们会针对性处理污渍。为避免损伤面料，已渗入纤维的污渍可能无法完全去除。";
+    if (list === "霉斑") return "我们会针对霉斑进行处理，但霉斑可能已渗入纤维，洗后仍可能留有痕迹。";
+    if (list === "染色") return "我们会根据面料尝试淡化染色，过度去色容易影响原色，洗后可能仍有色差。";
+    if (list === "发黄") return "我们会针对发黄部位做处理，若纤维已氧化，洗后可能无法完全恢复原色。";
+    if (list === "异味") return "我们会尽量去除异味，但如果气味已渗入纤维或填充物，洗后仍可能有残留。";
+    return "我们会针对" + list + "分别处理。为保护面料和原色，会控制清洗强度，洗后可能仍有残留。";
+  }
+  if (kind === "filling" && list === "已有跑绒或掉绒现象") return "衣物已有跑绒或掉绒现象，我们会尽量减少揉搓，但填充物仍可能从原有缝隙钻出。";
+  if (kind === "filling") return list + "，清洗后可能加重。我们会尽量做好洗后的蓬松整理。";
+  return list + "。我们会轻柔清洗，尽量减少摩擦，但原有损伤在遇水后仍可能加重。";
+}
+
 function buildFactoryDescription(selected, positions, extra) {
-  const lines = [];
   const groups = new Map();
   for (const [label,,phrase,kind] of selected) {
-    if (!kind) { if (phrase) lines.push(phrase); continue; }
-    if (!groups.has(kind)) {
-      groups.set(kind,[]);
-      lines.push(kind);
-    }
-    groups.get(kind).push(kind === "existing" ? label : phrase);
+    if (!phrase) continue;
+    const key = kind || label;
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(kind === "existing" ? label : phrase);
   }
-  const clauses = lines.map(line => {
-    const list = groups.get(line)?.join("、");
-    if (line === "risk") return list + "在清洗过程中可能脱落。";
-    if (line === "existing") return list + "，清洗后可能加重。";
-    if (line === "stain") return "物品存在" + list + "，会在保护面料的前提下尽量处理，无法保证完全去除。";
-    return line;
-  });
-  const repeated = "，清洗后可能加重。";
-  const effects = clauses.filter(s=>s.endsWith(repeated));
-  if (effects.length > 1) {
-    const first = clauses.indexOf(effects[0]);
-    for (const other of effects.slice(1)) clauses.splice(clauses.indexOf(other),1);
-    clauses[first] = effects.map(s=>s.slice(0,-repeated.length)).join("，") + repeated;
-  }
+  const clauses = Array.from(groups, ([key, parts]) =>
+    REPORT_PRESETS.some(p=>p[3] === key) ? reportCareText(key, parts) : parts[0]);
   if (extra) clauses.push(extra);
   if (!clauses.length) return "";
   return [positions.length ? "异常位置：" + positions.join("、") : "",
     ...clauses.map((s,i) => String.fromCodePoint(0x2460+i) + " " + s)].filter(Boolean).join("\n");
 }
 
+// Convert only complete, numbered phrases from the previous quick-report form at copy time.
+function previousReportText(desc) {
+  const singles = new Map([
+    ["材质已有老化迹象，清洗后可能开裂、脱皮或加重。","老化开裂"],
+    ["已有磨损或起球，清洗无法恢复原状。","磨损起球"],
+    ["收到时物品已受潮，部分污渍及原有问题可能难以准确判断。","受潮"]
+  ]);
+  const effects = new Map([
+    ["填充物已有结坨或分布不均","填充物结坨"],["已有跑绒或掉绒现象","跑绒掉绒"],
+    ["物品已有破损","原有破损"],["已有划痕或勾丝","划痕勾丝"]
+  ]);
+  return desc.split("\n").map(line=>{
+    const match = line.match(/^([①-⑳] )(.+)$/);
+    if (!match) return line;
+    const [,number,body] = match;
+    const preset = label => REPORT_PRESETS.find(p=>p[0]===label);
+    if (singles.has(body)) return number + preset(singles.get(body))[2];
+    const risk = body.match(/^(.+)在清洗过程中可能脱落。$/);
+    const stain = body.match(/^物品存在(.+)，会在保护面料的前提下尽量处理，无法保证完全去除。$/);
+    if (risk || stain) {
+      const kind = risk ? "risk" : "stain";
+      const parts = (risk || stain)[1].split("、");
+      return parts.every(part=>REPORT_PRESETS.some(p=>p[3]===kind && p[2]===part))
+        ? number + reportCareText(kind,parts) : line;
+    }
+    const suffix = "，清洗后可能加重。";
+    if (!body.endsWith(suffix)) return line;
+    const selected = body.slice(0,-suffix.length).split(/[，、]/).map(part=>
+      effects.has(part) ? preset(effects.get(part)) : REPORT_PRESETS.find(p=>p[3]==="existing" && p[0]===part));
+    if (!selected.every(Boolean)) return line;
+    return number + buildFactoryDescription(selected, [], "").replace(/^[①-⑳] /gm,"").replace(/\n/g,"");
+  }).join("\n");
+}
 function factoryQuickForm() {
   const options = REPORT_PRESETS.map(([label],i) =>
     `<button class="ghost" type="button" aria-pressed="false" data-risk="${i}">${label}</button>`);
@@ -4748,14 +4788,14 @@ function initFactoryReport() {
 }
 
 function factoryCustomerText(ticket) {
-  const desc = String(ticket.description || "").trim();
+  const desc = previousReportText(String(ticket.description || "").trim());
   const rawName = String(relationOne(ticket.orders).customer_name || "").trim();
   const name = /^[+\d\s*-]+$/.test(rawName) ? "" : rawName.replace(/同学$/, "").trim();
   const intro = name + "同学您好，您的物品在清洗前检查时发现以下情况：";
   const evidence = exceptionEvidencePaths(ticket).length ? "以上情况已拍照留存，" : "";
-  const question = ticket.proposed_solution === "建议退洗" ? "工厂建议退洗，麻烦确认一下是否同意退洗，谢谢！"
-    : ticket.proposed_solution === "需要补差" ? "该物品需要补差，麻烦确认补差后是否继续清洗，谢谢！"
-    : "麻烦确认一下是否同意清洗，谢谢！";
+  const question = ticket.proposed_solution === "建议退洗" ? "为避免进一步损伤，我们建议退洗，麻烦确认是否同意原样退回，谢谢您的理解！"
+    : ticket.proposed_solution === "需要补差" ? "我们会先和您核对差价，麻烦确认补差后是否继续清洗，谢谢您的理解！"
+    : "麻烦确认一下是否同意清洗，谢谢您的理解！";
   return [intro,desc || ticket.ticket_type,evidence+question].join("\n\n");
 }
 
