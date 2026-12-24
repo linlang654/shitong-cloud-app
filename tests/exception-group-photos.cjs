@@ -105,3 +105,23 @@ test("clipboard denial keeps a downloadable sheet and an account change cancels 
   assert.equal(switched.downloadHidden(), true);
   assert.equal(switched.fetched.length, 0);
 });
+
+test("ticket copy stays separate even with a shared customer and barcode", async () => {
+  const s = setup();
+  s.run(`currentExceptionTickets = [
+    { id: "first", evidence_paths: ["a","b"] },
+    { id: "empty", evidence_paths: [] },
+    { id: "second", evidence_paths: ["c","d","e","f","g"] }
+  ].map(t => ({ ...t, barcode: "261223003", orders: { phone: "123" }, order_items: {}, status: "待客服" }))`);
+  const cards = s.run("currentExceptionTickets.map(renderExceptionTicketCard)");
+  assert.match(cards[0], /复制本条图片（2张）/);
+  assert.doesNotMatch(cards[1], /data-copy-ticket-photos/);
+  assert.match(cards[2], /复制本条图片（5张）/);
+  for (const [id, expected] of [["first", ["a","b"]], ["empty", []], ["second", ["c","d","e","f","g"]]]) {
+    const card = { ...s.group, dataset: { exceptionTicket: id } };
+    await s.context.copyExceptionGroupPhotos({ closest: selector => selector.includes("[data-exception-ticket]") ? card : s.group });
+    assert.deepEqual(s.signed.splice(0), expected);
+  }
+  await s.context.copyExceptionGroupPhotos(s.button);
+  assert.deepEqual(s.signed, ["a","b","c","d","e","f","g"]);
+});

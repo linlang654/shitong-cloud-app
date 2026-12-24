@@ -4204,6 +4204,8 @@ function exceptionEvidencePaths(ticket) {
   return ticket.evidencePaths || (Array.isArray(ticket.evidence_paths) ? ticket.evidence_paths : []);
 }
 
+const exceptionPhotoResultHtml = '<div class="exception-photo-result hidden" data-exception-photo-result><span role="status" aria-live="polite"></span><button class="ghost hidden" type="button" data-download-exception-photos>下载合图</button></div>';
+
 function renderExceptionTicketGroups(tickets, emptyMessage = "暂无工单") {
   return groupExceptionTickets(tickets).map((group) => {
     const hasPhotos = group.tickets.some((ticket) => exceptionEvidencePaths(ticket).length);
@@ -4216,7 +4218,7 @@ function renderExceptionTicketGroups(tickets, emptyMessage = "暂无工单") {
           <strong data-exception-customer-count>${group.tickets.length} 单</strong>
         </div>
       </header>
-      ${hasPhotos ? '<div class="exception-photo-result hidden" data-exception-photo-result><span role="status" aria-live="polite"></span><button class="ghost hidden" type="button" data-download-exception-photos>下载合图</button></div>' : ""}
+      ${hasPhotos ? exceptionPhotoResultHtml : ""}
       <div class="card-list">${group.tickets.map(renderExceptionTicketCard).join("")}</div>
     </section>`;
   }).join("") || `<p class="hint empty-state">${escapeHtml(emptyMessage)}</p>`;
@@ -4380,6 +4382,7 @@ function renderExceptionTicketCard(ticket) {
       <div class="actions exception-ticket-actions">
         ${canStart ? `<button type="button" data-exception-status="${ticketId}" data-status="处理中" ${ticket.status === "处理中" && ticket.assignee_id ? "disabled" : ""}>开始处理</button>` : ""}
         ${toFactory ? "" : `<button class="ghost" type="button" data-copy-exception-message="${ticketId}">复制沟通</button>`}
+        ${evidencePaths.length ? `<button class="ghost" type="button" data-copy-ticket-photos>复制本条图片（${evidencePaths.length}张）</button>${exceptionPhotoResultHtml}` : ""}
         ${canConclude ? `<button class="${canStart ? "ghost" : ""}" type="button" data-exception-status="${ticketId}" data-status="已解决">处理完成 / 选择结论</button>` : ""}
         ${toFactory && !resolved && !canConclude ? '<span class="hint">等待工厂回复</span>' : ""}
         ${moreActions.length ? `<details class="local-ticket-more"><summary>更多操作</summary>${moreActions.join("")}</details>` : ""}
@@ -4418,7 +4421,13 @@ async function loadExceptionTicketEvidence(ticketId) {
 
 const exceptionPhotoDownloads = new WeakMap();
 
+const exceptionPhotoScope = "[data-exception-ticket], [data-exception-customer-group]";
+
 function visibleExceptionPhotoTickets(group) {
+  const ticketId = group.dataset?.exceptionTicket;
+  if (ticketId !== undefined) {
+    return currentExceptionTickets.filter((ticket) => ticket.id === ticketId);
+  }
   const tickets = new Map(currentExceptionTickets.map((ticket) => [ticket.id, ticket]));
   return Array.from(group.querySelectorAll("[data-exception-ticket]:not(.hidden)"),
     (card) => tickets.get(card.dataset.exceptionTicket)).filter(Boolean);
@@ -4509,7 +4518,7 @@ async function createExceptionPhotoSheet(urls, isCurrent) {
 
 async function copyExceptionGroupPhotos(button) {
   if (APP_MODE !== "admin" || currentProfile?.role !== "admin" || button.disabled) return;
-  const group = button.closest("[data-exception-customer-group]");
+  const group = button.closest(exceptionPhotoScope);
   const result = group?.querySelector("[data-exception-photo-result]");
   if (!result || !sb || !currentUser) return;
   const client = sb;
@@ -4551,7 +4560,7 @@ async function copyExceptionGroupPhotos(button) {
 }
 
 function downloadExceptionGroupPhotos(button) {
-  const result = exceptionPhotoDownloads.get(button.closest("[data-exception-customer-group]"));
+  const result = exceptionPhotoDownloads.get(button.closest(exceptionPhotoScope));
   if (!result?.isCurrent()) return;
   const link = document.createElement("a");
   const url = URL.createObjectURL(result.blob);
@@ -11449,7 +11458,7 @@ function bindEvents() {
     if (editTextBtn) editCustomerText(editTextBtn);
     const copyExceptionBtn = event.target.closest("[data-copy-exception-message]");
     if (copyExceptionBtn) copyExceptionCustomerMessage(copyExceptionBtn);
-    const copyExceptionPhotos = event.target.closest("[data-copy-exception-photos]");
+    const copyExceptionPhotos = event.target.closest("[data-copy-exception-photos], [data-copy-ticket-photos]");
     if (copyExceptionPhotos) {
       void copyExceptionGroupPhotos(copyExceptionPhotos);
       return;
